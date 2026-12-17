@@ -1,4 +1,4 @@
-# codexclaude-harness
+# orcha-harness
 
 A reusable orchestration harness that drives external coding agents, initially the
 [Codex CLI](https://github.com/openai/codex) and
@@ -6,8 +6,9 @@ A reusable orchestration harness that drives external coding agents, initially t
 software-development workflows across repositories.
 
 > **Status:** early. Working so far: the provider-independent agent layer, the Claude
-> Code and Codex CLI adapters, the `doctor` command, and a deterministic workflow
-> engine (run state is in memory only).
+> Code and Codex CLI adapters, the `doctor` command, a deterministic workflow
+> engine (run state is in memory only), isolated Git worktrees per task, and
+> command-based validation (type checks, lint, tests, builds).
 
 ## Requirements
 
@@ -105,6 +106,125 @@ const result = await workflows.run(
 See AGENTS.md §9 for the engine's rules: state machine, retries, bounds, approvals
 and cancellation.
 
+### Isolated Git workspaces
+
+Pass `workspace` instead of `workingDirectory` to run a task in its own Git worktree
+and branch, created from an explicit base commit:
+
+```ts
+const { workflows, workspaces } = createContainer(await loadConfig());
+const result = await workflows.run(
+  workflow,
+  { task: 'Add input validation' },
+  {
+    allowWrite: true,
+    workspace: { repository: process.cwd(), base: 'main' },
+  },
+);
+
+const ws = result.state.workspace; // { taskId, branch, path, warnings, finalization }
+// Uncommitted changes in your checkout are NOT included, and are never touched;
+// ws.warnings says so when there are any.
+
+const changes = await workspaces.changes(ws.taskId); // files, untracked, +/- summary
+await workspaces.commit(ws.taskId, 'Add input validation');
+await workspaces.merge(ws.taskId, { into: 'main', approve: async (req) => askUser(req) });
+await workspaces.remove(ws.taskId, { approve: async (req) => askUser(req) });
+```
+
+- A successful run that changed nothing has its workspace removed. Any other run
+  keeps it. A failed or canceled run is preserved for debugging.
+- Merging, and removing a workspace that holds work, both need your approval.
+- The harness never stashes, resets or discards your changes, and never pushes.
+- Worktrees isolate changes. They are **not** a security sandbox: the agent's
+  permission mode is what limits it.
+
+Config (`harness.config.json`):
+
+```json
+{ "workspaces": { "root": "/path/outside/repos", "branchPrefix": "harness/" } }
+```
+
+The default root is `~/.codexclaude-harness/worktrees`.
+
+### Validation
+
+Validation runs real commands and judges them only by their exit codes. A project
+declares its commands in `.harness/config.json` as argv arrays. They run without a
+shell:
+
+```json
+{
+  "validation": {
+    "failFast": false,
+    "commands": [
+      { "id": "typecheck", "kind": "typecheck", "run": ["npm", "run", "typecheck"] },
+      { "id": "lint", "kind": "lint", "run": ["npm", "run", "lint"] },
+      { "id": "unit", "kind": "unit-test", "run": ["npm", "test"] },
+      {
+        "id": "integration",
+        "kind": "integration-test",
+        "run": ["npm", "run", "test:integration"],
+        "timeoutMs": 900000
+      },
+      { "id": "build", "kind": "build", "run": ["npm", "run", "build"] },
+      {
+        "id": "api-check",
+        "kind": "custom",
+        "run": ["node", "scripts/check-api.mjs"],
+        "cwd": "packages/api"
+      }
+    ]
+  }
+}
+```
+
+This file is repository content, so the harness never runs it without your approval.
+An approval is remembered for exactly those commands in that repository, and asked
+for again when anything changes. Read the config from the base commit and authorize
+it before the run:
+
+```ts
+import {
+  authorizeValidation,
+  detectProject,
+  formatValidationFeedback,
+  loadProjectConfig,
+  runValidationCommands,
+  validationReportOf,
+} from 'codexclaude-harness';
+
+const { git, validation, validationTrust } = container;
+const loaded = await loadProjectConfig({ directory: repo, ref: 'main', git });
+const commands = loaded?.commands ?? (await detectProject(repo)).suggestions; // suggestions only
+const auth = await authorizeValidation({
+  repositoryRoot: repo,
+  commands,
+  source: loaded ? 'project-config' : 'suggested',
+  trustStore: validationTrust,
+  approve: async (req) => askUser(req.commands.map((c) => c.display)),
+});
+if (!auth.authorized) throw new Error('validation commands not approved');
+
+const check = step.validation({
+  id: 'check',
+  onFailure: 'fix',
+  maxVisits: 3,
+  validate: runValidationCommands({ runner: validation, plan: auth.plan }),
+});
+const fix = step.agent({
+  id: 'fix',
+  mode: 'write',
+  next: 'check',
+  prompt: (ctx) => formatValidationFeedback(validationReportOf(ctx.failure?.failure)!),
+});
+```
+
+Each command result has the command, exit code, duration, status, the relevant error
+output (filtered and truncated), parsed diagnostics, and the path to the full log.
+Logs default to `~/.codexclaude-harness/validation-logs`. Commands you write in your
+own code can use `ValidationPlan.fromCode([...])` directly.
+
 ## Development
 
 | Command             | What it does                                     |
@@ -127,6 +247,8 @@ src/
   context/         repository context gathering
   persistence/     workflow run state (in-memory store)
   workflows/       workflow and step definitions
+  workspace/       Git worktree per task: create, inspect, diff, merge, clean up
+  validation/      authorized validation commands, runner, output filtering
   orchestration/   workflow engine and run state machine
   cli/             Commander CLI
   container.ts     composition root (dependency injection)

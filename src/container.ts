@@ -1,3 +1,6 @@
+import os from 'node:os';
+import path from 'node:path';
+
 import type { HarnessConfig } from './config/config.js';
 import { createStreamLogger, type Logger } from './core/logger.js';
 import { ExecaProcessRunner } from './infrastructure/process/execa-process-runner.js';
@@ -8,6 +11,10 @@ import { AgentRegistry } from './core/agent/registry.js';
 import type { ApprovalHandler } from './orchestration/approvals.js';
 import { WorkflowEngine } from './orchestration/orchestrator.js';
 import { InMemoryWorkflowRunStore, type WorkflowRunStore } from './persistence/run-store.js';
+import { FileValidationTrustStore, type ValidationTrustStore } from './validation/authorization.js';
+import { ValidationRunner } from './validation/runner.js';
+import { GitClient } from './workspace/git.js';
+import { WorkspaceManager } from './workspace/manager.js';
 
 /**
  * Composition root. This is the only place that chooses concrete
@@ -20,12 +27,21 @@ export interface Container {
   readonly agents: AgentRegistry;
   readonly runStore: WorkflowRunStore;
   readonly workflows: WorkflowEngine;
+  readonly git: GitClient;
+  readonly workspaces: WorkspaceManager;
+  readonly validation: ValidationRunner;
+  readonly validationTrust: ValidationTrustStore;
 }
 
 export interface ContainerOverrides {
   readonly logger?: Logger;
   readonly processRunner?: ProcessRunner;
   readonly runStore?: WorkflowRunStore;
+  /** Absolute directory for task worktrees (overrides config). */
+  readonly workspaceRoot?: string;
+  /** Base directory for harness data outside repositories. Default ~/.codexclaude-harness. */
+  readonly harnessHome?: string;
+  readonly validationTrust?: ValidationTrustStore;
   /** Decides workflow approval gates. Default: reject everything. */
   readonly approvals?: ApprovalHandler;
 }
@@ -57,14 +73,50 @@ export function createContainer(
     }),
   ]);
 
+  const home = overrides.harnessHome ?? path.join(os.homedir(), '.codexclaude-harness');
+  const git = new GitClient(processRunner, { executable: config.workspaces.gitExecutable });
+  const workspaces = new WorkspaceManager({
+    git,
+    root: path.resolve(
+      overrides.workspaceRoot ?? config.workspaces.root ?? path.join(home, 'worktrees'),
+    ),
+    branchPrefix: config.workspaces.branchPrefix,
+  });
+
+  const validation = new ValidationRunner({
+    processRunner,
+    logDirectory: path.resolve(
+      config.validation.logDirectory ?? path.join(home, 'validation-logs'),
+    ),
+    maxOutputLines: config.validation.maxOutputLines,
+    maxOutputChars: config.validation.maxOutputChars,
+  });
+  const validationTrust =
+    overrides.validationTrust ??
+    new FileValidationTrustStore(
+      path.resolve(config.validation.trustFile ?? path.join(home, 'trusted-validation.json')),
+    );
+
   const runStore = overrides.runStore ?? new InMemoryWorkflowRunStore();
   const workflows = new WorkflowEngine({
     agents,
     store: runStore,
     defaultAgent: config.defaultProvider,
     logger,
+    workspaces,
     ...(overrides.approvals && { approvals: overrides.approvals }),
   });
 
-  return { config, logger, processRunner, agents, runStore, workflows };
+  return {
+    config,
+    logger,
+    processRunner,
+    agents,
+    runStore,
+    workflows,
+    git,
+    workspaces,
+    validation,
+    validationTrust,
+  };
 }

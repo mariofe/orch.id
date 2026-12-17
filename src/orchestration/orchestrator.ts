@@ -33,6 +33,11 @@ import {
   type WorkflowDefinition,
   type WorkflowStep,
 } from '../workflows/workflow.js';
+import type {
+  RunWorkspace,
+  WorkspaceCleanupPolicy,
+  WorkspaceLifecycle,
+} from '../workspace/lifecycle.js';
 import { denyAllApprovals, type ApprovalHandler } from './approvals.js';
 import type { WorkflowEventListener, WorkflowEventPayload } from './events.js';
 import { assertRunTransition, isTerminal, type WorkflowRunStatus } from './state-machine.js';
@@ -48,11 +53,36 @@ export interface WorkflowEngineOptions {
   readonly now?: () => Date;
   readonly generateRunId?: () => string;
   readonly logger?: Logger;
+  /** Needed for runs with the `workspace` option. */
+  readonly workspaces?: WorkspaceLifecycle;
+}
+
+/**
+ * Runs the workflow in a fresh Git worktree on its own branch, created from
+ * `base`. Uncommitted changes in `repository` are not included (a warning is
+ * recorded) and are never touched. The worktree isolates changes; it is not
+ * a security sandbox.
+ */
+export interface WorkflowWorkspaceOptions {
+  /** Any path inside the target repository. */
+  readonly repository: string;
+  /** Explicit base commit-ish (SHA, branch, tag, `HEAD`); resolved once. */
+  readonly base: string;
+  readonly taskId?: string;
+  /** Used for the generated task id. Default: the workflow id. */
+  readonly description?: string;
+  /** Default `remove-if-unchanged`. Failed and canceled runs always keep theirs. */
+  readonly cleanup?: WorkspaceCleanupPolicy;
 }
 
 export interface WorkflowRunOptions {
-  /** Absolute directory agent steps work in. Required if the workflow has agent steps. */
+  /**
+   * Absolute directory agent steps work in. Required if the workflow has agent
+   * steps, unless `workspace` is given (then the worktree is used).
+   */
   readonly workingDirectory?: string;
+  /** Run in a new isolated Git worktree. Mutually exclusive with `workingDirectory`. */
+  readonly workspace?: WorkflowWorkspaceOptions;
   readonly signal?: AbortSignal;
   readonly onEvent?: WorkflowEventListener;
   /** Provider id per agent step id, overriding the definition. Never changes `mode`. */
@@ -108,6 +138,7 @@ export class WorkflowEngine {
     if (this.#active.has(runId)) {
       throw new WorkflowError('CONFIGURATION_ERROR', `Run "${runId}" is already active`);
     }
+    // Register first, so the run can be canceled from the moment run() is called.
     const controller = new AbortController();
     const onAbort = () => {
       controller.abort(options.signal?.reason);
@@ -116,17 +147,23 @@ export class WorkflowEngine {
     else options.signal?.addEventListener('abort', onAbort, { once: true });
     this.#active.set(runId, controller);
 
-    const run = new WorkflowRun(workflow, parsed.data, runId, providers, controller.signal, {
-      store: this.options.store ?? (this.#defaultStore ??= new InMemoryWorkflowRunStore()),
-      approvals: this.options.approvals ?? denyAllApprovals,
-      now: this.options.now ?? (() => new Date()),
-      ...(this.options.logger && { logger: this.options.logger }),
-      ...(options.onEvent && { onEvent: options.onEvent }),
-      ...(options.workingDirectory !== undefined && {
-        workingDirectory: options.workingDirectory,
-      }),
-    });
     try {
+      // A workspace that cannot be created is a setup error: it throws, and no run starts.
+      const workspace = options.workspace
+        ? await this.#createWorkspace(workflow, options)
+        : undefined;
+      const workingDirectory = workspace?.workspace.path ?? options.workingDirectory;
+      const run = new WorkflowRun(workflow, parsed.data, runId, providers, controller.signal, {
+        store: this.options.store ?? (this.#defaultStore ??= new InMemoryWorkflowRunStore()),
+        approvals: this.options.approvals ?? denyAllApprovals,
+        now: this.options.now ?? (() => new Date()),
+        ...(this.options.logger && { logger: this.options.logger }),
+        ...(options.onEvent && { onEvent: options.onEvent }),
+        ...(workingDirectory !== undefined && { workingDirectory }),
+        ...(workspace && {
+          workspace: { ...workspace, cleanup: options.workspace?.cleanup ?? 'remove-if-unchanged' },
+        }),
+      });
       return await run.execute();
     } finally {
       options.signal?.removeEventListener('abort', onAbort);
@@ -154,6 +191,36 @@ export class WorkflowEngine {
 
   #defaultStore: WorkflowRunStore | undefined;
 
+  async #createWorkspace(
+    workflow: WorkflowDefinition<unknown, unknown>,
+    options: WorkflowRunOptions,
+  ): Promise<
+    | { workspace: RunWorkspace; warnings: readonly string[]; lifecycle: WorkspaceLifecycle }
+    | undefined
+  > {
+    if (!options.workspace) return undefined;
+    const lifecycle = this.options.workspaces;
+    if (!lifecycle) {
+      throw new WorkflowError('CONFIGURATION_ERROR', 'The engine has no workspace manager');
+    }
+    const { repository, base, taskId, description } = options.workspace;
+    const created = await lifecycle.create({
+      repository,
+      base,
+      description: description ?? workflow.id,
+      ...(taskId !== undefined && { taskId }),
+    });
+    const { taskId: id, branch, path: dir, repositoryRoot, baseCommit } = created.workspace;
+    for (const warning of created.warnings) {
+      this.options.logger?.warn(warning, { taskId: id });
+    }
+    return {
+      workspace: { taskId: id, branch, path: dir, repositoryRoot, baseCommit },
+      warnings: [...created.warnings],
+      lifecycle,
+    };
+  }
+
   /** Resolves and checks every agent step's provider before anything runs. */
   #preflight(
     workflow: WorkflowDefinition<unknown, unknown>,
@@ -171,7 +238,17 @@ export class WorkflowEngine {
         );
       }
     }
-    if (agentSteps.length > 0) {
+    if (options.workspace) {
+      if (options.workingDirectory !== undefined) {
+        throw new WorkflowError(
+          'CONFIGURATION_ERROR',
+          'Pass either workingDirectory or workspace, not both',
+        );
+      }
+      if (!this.options.workspaces) {
+        throw new WorkflowError('CONFIGURATION_ERROR', 'The engine has no workspace manager');
+      }
+    } else if (agentSteps.length > 0) {
       const dir = options.workingDirectory;
       if (dir === undefined || !path.isAbsolute(dir)) {
         throw new WorkflowError(
@@ -235,6 +312,12 @@ interface RunDependencies {
   readonly logger?: Logger;
   readonly onEvent?: WorkflowEventListener;
   readonly workingDirectory?: string;
+  readonly workspace?: {
+    readonly workspace: RunWorkspace;
+    readonly warnings: readonly string[];
+    readonly lifecycle: WorkspaceLifecycle;
+    readonly cleanup: WorkspaceCleanupPolicy;
+  };
 }
 
 type AttemptResult =
@@ -262,6 +345,7 @@ class WorkflowRun<TInput, TOutput> {
   readonly #transitions: TransitionRecord[] = [];
   readonly #createdAt: string;
   #updatedAt: string;
+  #workspace: WorkflowRunState['workspace'];
   readonly #steps: ReadonlyMap<string, WorkflowStep<TInput>>;
 
   constructor(
@@ -275,10 +359,17 @@ class WorkflowRun<TInput, TOutput> {
     this.#createdAt = this.#timestamp();
     this.#updatedAt = this.#createdAt;
     this.#steps = new Map(workflow.steps.map((s) => [s.id, s]));
+    if (deps.workspace) {
+      this.#workspace = { ...deps.workspace.workspace, warnings: deps.workspace.warnings };
+    }
   }
 
   async execute(): Promise<WorkflowRunResult<TOutput>> {
     await this.#save();
+    if (this.deps.workspace) {
+      const { workspace, warnings } = this.deps.workspace;
+      this.#emit({ type: 'workspace-created', workspace, warnings });
+    }
     try {
       if (this.#canceled()) return await this.#finishCanceled();
       await this.#setStatus('running');
@@ -600,7 +691,12 @@ class WorkflowRun<TInput, TOutput> {
         },
       };
     }
-    const report = { passed: parsed.data.passed, issues: parsed.data.issues ?? [] };
+    const { details } = parsed.data;
+    const report = {
+      passed: parsed.data.passed,
+      issues: parsed.data.issues ?? [],
+      ...(details !== undefined && { details }),
+    };
     if (!report.passed) {
       return {
         kind: 'failed',
@@ -608,7 +704,7 @@ class WorkflowRun<TInput, TOutput> {
           code: 'VALIDATION_FAILED',
           message: `Validation "${step.id}" failed${report.issues.length > 0 ? `: ${report.issues.join('; ')}` : ''}`,
           retryable: false,
-          details: { issues: report.issues },
+          details: { ...details, issues: report.issues },
         },
       };
     }
@@ -712,6 +808,7 @@ class WorkflowRun<TInput, TOutput> {
   }
 
   async #finish(status: 'succeeded' | 'failed' | 'canceled'): Promise<void> {
+    await this.#finalizeWorkspace(status);
     this.#finishedAt = this.#timestamp();
     await this.#setStatus(status);
     this.#emit({
@@ -719,6 +816,27 @@ class WorkflowRun<TInput, TOutput> {
       status,
       ...(this.#error && { error: this.#error }),
     });
+  }
+
+  /** Records the outcome on the workspace. Never fails the run. */
+  async #finalizeWorkspace(status: 'succeeded' | 'failed' | 'canceled'): Promise<void> {
+    const ws = this.deps.workspace;
+    if (!ws || !this.#workspace || 'finalization' in this.#workspace) return;
+    try {
+      const finalization = await ws.lifecycle.finalize(ws.workspace.taskId, status, {
+        cleanup: ws.cleanup,
+      });
+      this.#workspace = { ...this.#workspace, finalization };
+      this.#emit({ type: 'workspace-finalized', workspace: ws.workspace, finalization });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.deps.logger?.error('Finalizing the workspace failed; it was left as is', {
+        taskId: ws.workspace.taskId,
+        error: message,
+      });
+      this.#workspace = { ...this.#workspace, finalizeError: message };
+      this.#emit({ type: 'workspace-finalized', workspace: ws.workspace, error: message });
+    }
   }
 
   async #setStatus(to: WorkflowRunStatus): Promise<void> {
@@ -737,6 +855,8 @@ class WorkflowRun<TInput, TOutput> {
       workflowId: this.workflow.id,
       input: this.input,
       failure: arrivedVia,
+      workingDirectory: this.deps.workingDirectory,
+      workspace: this.deps.workspace?.workspace,
       output: <T>(step: StepRef<T>) => outputs[step.id] as T | undefined,
       require: <T>(step: StepRef<T>) => {
         if (!(step.id in outputs)) {
@@ -791,6 +911,7 @@ class WorkflowRun<TInput, TOutput> {
       attempts: [...this.#attempts],
       transitions: [...this.#transitions],
       ...(this.#error && { error: this.#error }),
+      ...(this.#workspace && { workspace: this.#workspace }),
       createdAt: this.#createdAt,
       updatedAt: this.#updatedAt,
       ...(this.#finishedAt !== undefined && { finishedAt: this.#finishedAt }),

@@ -43,6 +43,36 @@ export const HarnessConfigSchema = z.strictObject({
   stateDirectory: z.string().min(1).default('.harness'),
   defaultProvider: z.string().min(1).default('claude-code'),
   logLevel: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
+  workspaces: z
+    .strictObject({
+      /**
+       * Where task worktrees and their records live. Must be outside every
+       * target repository. Default: ~/.codexclaude-harness/worktrees.
+       */
+      root: z.string().min(1).optional(),
+      /** Prefix of task branches. */
+      branchPrefix: z
+        .string()
+        .regex(
+          /^[A-Za-z0-9][A-Za-z0-9._/-]*\/$/,
+          'must end with "/" and contain only [A-Za-z0-9._/-]',
+        )
+        .default('harness/'),
+      /** Path or name of the git executable. */
+      gitExecutable: z.string().min(1).default('git'),
+    })
+    .prefault({}),
+  validation: z
+    .strictObject({
+      /** Complete validation logs. Default: ~/.codexclaude-harness/validation-logs. */
+      logDirectory: z.string().min(1).optional(),
+      /** Approved repository command sets. Default: ~/.codexclaude-harness/trusted-validation.json. */
+      trustFile: z.string().min(1).optional(),
+      /** Limits of the filtered output given to agents, per command. */
+      maxOutputLines: z.number().int().min(10).max(1000).default(60),
+      maxOutputChars: z.number().int().min(500).max(100_000).default(6000),
+    })
+    .prefault({}),
   providers: z
     .strictObject({
       'claude-code': ClaudeCodeConfigSchema.prefault({}),

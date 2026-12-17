@@ -1,0 +1,646 @@
+import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
+import { z } from 'zod';
+
+import { HarnessError } from '../core/errors.js';
+import { collectChanges, trackedDiff, type ChangeSet, type ChangeSummary } from './changes.js';
+import type { GitClient } from './git.js';
+import type {
+  WorkspaceCleanupPolicy,
+  WorkspaceFinalization,
+  WorkspaceLifecycle,
+} from './lifecycle.js';
+import { detectRepository, readStatus, type RepositoryInfo } from './repository.js';
+
+/**
+ * Manages one isolated Git worktree + branch per coding task.
+ *
+ * Worktrees isolate *changes*; they are not a security boundary. An agent in a
+ * worktree can still read and write anything its own sandbox allows, and Git
+ * metadata (refs, objects, config) is shared with the main repository.
+ *
+ * Safety rules, enforced here:
+ * - the user's checkout is never modified: no stash, reset, checkout, clean;
+ *   uncommitted user changes are reported as warnings, never moved;
+ * - every task starts from an explicitly given base commit;
+ * - removing a worktree with changes, and every merge, requires an explicit
+ *   approval callback returning `true`;
+ * - failed and canceled workspaces are preserved unless removal explicitly
+ *   includes them;
+ * - nothing is ever pushed (and `GitClient` refuses `push`).
+ */
+
+export type WorkspaceStatus = 'active' | 'succeeded' | 'failed' | 'canceled' | 'merged' | 'removed';
+
+export const WorkspaceRecordSchema = z.object({
+  taskId: z.string(),
+  branch: z.string(),
+  path: z.string(),
+  repositoryRoot: z.string(),
+  baseRef: z.string(),
+  baseCommit: z.string(),
+  status: z.enum(['active', 'succeeded', 'failed', 'canceled', 'merged', 'removed']),
+  description: z.string().optional(),
+  warnings: z.array(z.string()),
+  mergedInto: z.string().optional(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type WorkspaceRecord = z.output<typeof WorkspaceRecordSchema>;
+
+export type WorkspaceErrorCode =
+  | 'INVALID_BASE'
+  | 'INVALID_TASK_ID'
+  | 'BRANCH_EXISTS'
+  | 'PATH_EXISTS'
+  | 'NOT_FOUND'
+  | 'PRESERVED'
+  | 'WORKTREE_MISMATCH'
+  | 'UNCOMMITTED_CHANGES'
+  | 'TARGET_DIRTY'
+  | 'NOT_FAST_FORWARD'
+  | 'INVALID_STATE';
+
+export class WorkspaceError extends HarnessError {
+  declare readonly code: WorkspaceErrorCode;
+  // Not useless: narrows `code` to WorkspaceErrorCode.
+  // eslint-disable-next-line @typescript-eslint/no-useless-constructor
+  constructor(code: WorkspaceErrorCode, message: string, options?: ErrorOptions) {
+    super(code, message, options);
+  }
+}
+
+export interface WorkspaceApprovalRequest {
+  readonly action: 'remove' | 'merge';
+  readonly workspace: WorkspaceRecord;
+  readonly changes: ChangeSummary;
+  /** Target branch, for merges. */
+  readonly target?: string;
+}
+
+/** Must return exactly `true` to approve; anything else is a refusal. */
+export type WorkspaceApproval = (request: WorkspaceApprovalRequest) => boolean | Promise<boolean>;
+
+export interface CreateWorkspaceOptions {
+  /** Any path inside the target repository. */
+  readonly repository: string;
+  /** Explicit base: commit SHA, branch, tag or `HEAD`. Resolved to a commit once. */
+  readonly base: string;
+  /** Optional id; generated from `description` and time otherwise. */
+  readonly taskId?: string;
+  readonly description?: string;
+}
+
+export interface CreatedWorkspace {
+  readonly workspace: WorkspaceRecord;
+  /** E.g. uncommitted changes in the source checkout that are not included. */
+  readonly warnings: readonly string[];
+  readonly repository: RepositoryInfo;
+}
+
+export interface WorkspaceInspection {
+  readonly workspace: WorkspaceRecord;
+  readonly exists: boolean;
+  readonly changes?: ChangeSet;
+}
+
+export interface RemoveResult {
+  readonly removed: boolean;
+  readonly reason?: 'approval-denied' | 'already-removed';
+  readonly workspace: WorkspaceRecord;
+}
+
+export interface MergeResult {
+  readonly merged: boolean;
+  readonly reason?: 'approval-denied' | 'nothing-to-merge' | 'conflict';
+  readonly conflicts?: readonly string[];
+  /** Tip of the target branch after the merge. */
+  readonly commit?: string;
+  readonly workspace: WorkspaceRecord;
+}
+
+export interface WorkspaceManagerOptions {
+  readonly git: GitClient;
+  /** Absolute directory for worktrees and their metadata; outside any repository. */
+  readonly root: string;
+  /** Default `harness/`. */
+  readonly branchPrefix?: string;
+  readonly now?: () => Date;
+  readonly randomSuffix?: () => string;
+}
+
+const TASK_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const METADATA_DIR = '.workspaces';
+
+export class WorkspaceManager implements WorkspaceLifecycle {
+  readonly root: string;
+  readonly branchPrefix: string;
+  readonly #git: GitClient;
+  readonly #now: () => Date;
+  readonly #randomSuffix: () => string;
+
+  constructor(options: WorkspaceManagerOptions) {
+    if (!path.isAbsolute(options.root)) {
+      throw new WorkspaceError('INVALID_STATE', 'Workspace root must be an absolute path');
+    }
+    this.root = path.resolve(options.root);
+    this.branchPrefix = options.branchPrefix ?? 'harness/';
+    this.#git = options.git;
+    this.#now = options.now ?? (() => new Date());
+    this.#randomSuffix = options.randomSuffix ?? (() => randomBytes(3).toString('hex'));
+  }
+
+  /** Read-only inspection of the repository containing `directory`. */
+  detect(directory: string): Promise<RepositoryInfo> {
+    return detectRepository(this.#git, directory);
+  }
+
+  /** Creates a new branch and worktree at the base commit. Never touches the user's checkout. */
+  async create(options: CreateWorkspaceOptions): Promise<CreatedWorkspace> {
+    const repository = await this.detect(options.repository);
+    if (
+      repository.root === this.root ||
+      isInside(repository.root, this.root) ||
+      isInside(this.root, repository.root)
+    ) {
+      throw new WorkspaceError(
+        'INVALID_STATE',
+        'The workspace root must be outside the repository',
+      );
+    }
+
+    const baseCommit = await this.#resolveBase(repository.root, options.base);
+    const taskId = options.taskId ?? this.#generateTaskId(options.description);
+    if (!TASK_ID_PATTERN.test(taskId)) {
+      throw new WorkspaceError(
+        'INVALID_TASK_ID',
+        `Invalid task id "${taskId}" (expected ${TASK_ID_PATTERN})`,
+      );
+    }
+    const branch = `${this.branchPrefix}${taskId}`;
+    if (!(await this.#git.succeeds(['check-ref-format', '--branch', branch], repository.root))) {
+      throw new WorkspaceError('INVALID_TASK_ID', `"${branch}" is not a valid branch name`);
+    }
+    if (await this.#branchExists(repository.root, branch)) {
+      throw new WorkspaceError('BRANCH_EXISTS', `Branch "${branch}" already exists`);
+    }
+    const worktreePath = path.join(this.root, taskId);
+    if (existsSync(worktreePath) || existsSync(this.#metadataPath(taskId))) {
+      throw new WorkspaceError(
+        'PATH_EXISTS',
+        `Workspace "${taskId}" already exists at ${worktreePath}`,
+      );
+    }
+
+    const warnings = describeSourceState(repository, baseCommit);
+    await mkdir(this.root, { recursive: true });
+    await this.#git.run(['worktree', 'add', '-b', branch, worktreePath, baseCommit], {
+      cwd: repository.root,
+    });
+
+    const timestamp = this.#now().toISOString();
+    const workspace: WorkspaceRecord = {
+      taskId,
+      branch,
+      path: worktreePath,
+      repositoryRoot: repository.root,
+      baseRef: options.base,
+      baseCommit,
+      status: 'active',
+      ...(options.description !== undefined && { description: options.description }),
+      warnings,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    await this.#writeRecord(workspace);
+    return { workspace, warnings, repository };
+  }
+
+  async get(taskId: string): Promise<WorkspaceRecord | undefined> {
+    const file = this.#metadataPath(taskId);
+    if (!TASK_ID_PATTERN.test(taskId) || !existsSync(file)) return undefined;
+    return WorkspaceRecordSchema.parse(JSON.parse(await readFile(file, 'utf8')));
+  }
+
+  async require(taskId: string): Promise<WorkspaceRecord> {
+    const record = await this.get(taskId);
+    if (!record) throw new WorkspaceError('NOT_FOUND', `Unknown workspace "${taskId}"`);
+    return record;
+  }
+
+  /** All known workspaces, newest first, optionally for one repository. */
+  async list(
+    filter: { repository?: string; includeRemoved?: boolean } = {},
+  ): Promise<WorkspaceRecord[]> {
+    const dir = path.join(this.root, METADATA_DIR);
+    if (!existsSync(dir)) return [];
+    const repoRoot = filter.repository && (await this.detect(filter.repository)).root;
+    const records: WorkspaceRecord[] = [];
+    for (const file of await readdir(dir)) {
+      if (!file.endsWith('.json')) continue;
+      const parsed = WorkspaceRecordSchema.safeParse(
+        JSON.parse(await readFile(path.join(dir, file), 'utf8')),
+      );
+      if (!parsed.success) continue;
+      if (repoRoot && parsed.data.repositoryRoot !== repoRoot) continue;
+      if (parsed.data.status === 'removed' && filter.includeRemoved !== true) continue;
+      records.push(parsed.data);
+    }
+    return records.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async inspect(taskId: string): Promise<WorkspaceInspection> {
+    const workspace = await this.require(taskId);
+    const exists = workspace.status !== 'removed' && existsSync(workspace.path);
+    if (!exists) return { workspace, exists };
+    return { workspace, exists, changes: await this.changes(taskId) };
+  }
+
+  async changes(taskId: string): Promise<ChangeSet> {
+    const workspace = await this.#requireLive(taskId);
+    return collectChanges(this.#git, workspace.path, workspace.baseCommit);
+  }
+
+  /** Unified diff of tracked changes since the base commit. */
+  async diff(taskId: string): Promise<string> {
+    const workspace = await this.#requireLive(taskId);
+    return trackedDiff(this.#git, workspace.path, workspace.baseCommit);
+  }
+
+  /**
+   * Commits everything in the task worktree (only there) to the task branch.
+   * Returns the new commit, or undefined when there was nothing to commit.
+   */
+  async commit(
+    taskId: string,
+    message: string,
+    options: { author?: { name: string; email: string } } = {},
+  ): Promise<string | undefined> {
+    const workspace = await this.#requireLive(taskId);
+    if (message.trim().length === 0)
+      throw new WorkspaceError('INVALID_STATE', 'Commit message is empty');
+    if (!(await readStatus(this.#git, workspace.path)).dirty) return undefined;
+    await this.#git.run(['add', '--all', '--', '.'], { cwd: workspace.path });
+    const identity = options.author
+      ? ['-c', `user.name=${options.author.name}`, '-c', `user.email=${options.author.email}`]
+      : [];
+    await this.#git.run([...identity, 'commit', '--quiet', '-m', message], { cwd: workspace.path });
+    return this.#git.output(['rev-parse', 'HEAD'], workspace.path);
+  }
+
+  /** Records the outcome of the task that used this workspace. */
+  async setStatus(
+    taskId: string,
+    status: Extract<WorkspaceStatus, 'active' | 'succeeded' | 'failed' | 'canceled'>,
+  ): Promise<WorkspaceRecord> {
+    const workspace = await this.require(taskId);
+    if (workspace.status === 'removed' || workspace.status === 'merged') {
+      throw new WorkspaceError(
+        'INVALID_STATE',
+        `Workspace "${taskId}" is already ${workspace.status}`,
+      );
+    }
+    return this.#update(workspace, { status });
+  }
+
+  /**
+   * Records a run's outcome and applies the cleanup policy. Only a successful
+   * run that left no changes is ever removed here, so this never needs approval.
+   */
+  async finalize(
+    taskId: string,
+    outcome: 'succeeded' | 'failed' | 'canceled',
+    options: { cleanup: WorkspaceCleanupPolicy },
+  ): Promise<WorkspaceFinalization> {
+    const workspace = await this.setStatus(taskId, outcome);
+    if (!existsSync(workspace.path)) return { disposition: 'kept' };
+    const changes = await this.changes(taskId);
+    if (outcome !== 'succeeded')
+      return { disposition: 'preserved-for-debugging', changes: changes.summary };
+    if (options.cleanup === 'remove-if-unchanged' && !changes.hasChanges) {
+      const { removed } = await this.remove(taskId);
+      if (removed) return { disposition: 'removed', changes: changes.summary };
+    }
+    return { disposition: 'kept', changes: changes.summary };
+  }
+
+  /**
+   * Removes the worktree and its branch. Needs `approve` to return `true` if
+   * that would lose work (changes not merged). Failed or canceled workspaces
+   * are kept for debugging unless `includeFailed` is set.
+   */
+  async remove(
+    taskId: string,
+    options: { approve?: WorkspaceApproval; includeFailed?: boolean } = {},
+  ): Promise<RemoveResult> {
+    const workspace = await this.require(taskId);
+    if (workspace.status === 'removed')
+      return { removed: false, reason: 'already-removed', workspace };
+    if (
+      (workspace.status === 'failed' || workspace.status === 'canceled') &&
+      options.includeFailed !== true
+    ) {
+      throw new WorkspaceError(
+        'PRESERVED',
+        `Workspace "${taskId}" is ${workspace.status} and preserved for debugging; pass includeFailed to remove it`,
+      );
+    }
+
+    const exists = existsSync(workspace.path);
+    if (exists) await this.#assertWorktree(workspace);
+    const changes = exists ? await this.changes(taskId) : undefined;
+    const branchExists = await this.#branchExists(workspace.repositoryRoot, workspace.branch);
+    const commitsAhead =
+      changes?.summary.commitsAhead ??
+      (branchExists ? await this.#commitsAhead(workspace.repositoryRoot, workspace) : 0);
+    const uncommitted = changes?.summary.uncommitted ?? false;
+    const losesWork = uncommitted || (commitsAhead > 0 && workspace.status !== 'merged');
+
+    if (losesWork) {
+      const approved = await askApproval(options.approve, {
+        action: 'remove',
+        workspace,
+        changes: changes?.summary ?? emptySummary(commitsAhead),
+      });
+      if (!approved) return { removed: false, reason: 'approval-denied', workspace };
+    }
+
+    if (exists) {
+      await this.#git.run(
+        ['worktree', 'remove', ...(uncommitted ? ['--force'] : []), workspace.path],
+        {
+          cwd: workspace.repositoryRoot,
+        },
+      );
+    } else {
+      // The directory was deleted by hand: drop Git's stale record of it.
+      await this.#git.run(['worktree', 'prune'], { cwd: workspace.repositoryRoot });
+    }
+    if (branchExists) {
+      await this.#git.run(['branch', '-D', '--', workspace.branch], {
+        cwd: workspace.repositoryRoot,
+      });
+    }
+    return { removed: true, workspace: await this.#update(workspace, { status: 'removed' }) };
+  }
+
+  /**
+   * Merges the task branch into `into` in the user's repository after
+   * approval. Requires committed work in the task worktree. If `into` is
+   * checked out, its worktree must have no tracked changes; a conflicting
+   * merge is aborted, leaving it exactly as before. Never pushes.
+   */
+  async merge(
+    taskId: string,
+    options: { into: string; approve?: WorkspaceApproval; strategy?: 'ff-only' | 'merge' },
+  ): Promise<MergeResult> {
+    const workspace = await this.#requireLive(taskId);
+    if (workspace.status === 'failed' || workspace.status === 'canceled') {
+      throw new WorkspaceError(
+        'INVALID_STATE',
+        `Workspace "${taskId}" is ${workspace.status}; it cannot be merged`,
+      );
+    }
+    const changes = await this.changes(taskId);
+    if (changes.summary.uncommitted) {
+      throw new WorkspaceError(
+        'UNCOMMITTED_CHANGES',
+        `Workspace "${taskId}" has uncommitted changes; commit them first`,
+      );
+    }
+    if (changes.summary.commitsAhead === 0)
+      return { merged: false, reason: 'nothing-to-merge', workspace };
+
+    const root = workspace.repositoryRoot;
+    const target = options.into;
+    if (target.startsWith('-') || !(await this.#branchExists(root, target))) {
+      throw new WorkspaceError('NOT_FOUND', `Target branch "${target}" does not exist`);
+    }
+    if (target === workspace.branch)
+      throw new WorkspaceError('INVALID_STATE', 'Cannot merge a branch into itself');
+
+    const approved = await askApproval(options.approve, {
+      action: 'merge',
+      workspace,
+      changes: changes.summary,
+      target,
+    });
+    if (!approved) return { merged: false, reason: 'approval-denied', workspace };
+
+    const strategy = options.strategy ?? 'ff-only';
+    const checkedOutAt = await this.#worktreeWithBranch(root, target);
+    if (checkedOutAt !== undefined) {
+      const status = await readStatus(this.#git, checkedOutAt);
+      const info = await this.detect(checkedOutAt);
+      if (
+        status.staged.length + status.unstaged.length + status.conflicted.length > 0 ||
+        info.operationInProgress
+      ) {
+        throw new WorkspaceError(
+          'TARGET_DIRTY',
+          `"${target}" is checked out at ${checkedOutAt} with uncommitted changes or an operation in progress; commit or finish them first`,
+        );
+      }
+      const args =
+        strategy === 'ff-only'
+          ? ['merge', '--ff-only', '--', workspace.branch]
+          : ['merge', '--no-ff', '--no-edit', '--', workspace.branch];
+      const result = await this.#git.run(args, { cwd: checkedOutAt, allowFailure: true });
+      if (result.exitCode !== 0) {
+        const after = await this.detect(checkedOutAt);
+        if (after.operationInProgress === 'merge') {
+          const conflicts = after.status.conflicted;
+          await this.#git.run(['merge', '--abort'], { cwd: checkedOutAt });
+          return { merged: false, reason: 'conflict', conflicts, workspace };
+        }
+        if (strategy === 'ff-only') {
+          throw new WorkspaceError(
+            'NOT_FAST_FORWARD',
+            `"${target}" cannot be fast-forwarded to ${workspace.branch}`,
+          );
+        }
+        throw new WorkspaceError('INVALID_STATE', `git merge failed: ${result.stderr.trim()}`);
+      }
+    } else {
+      // Not checked out anywhere: only a fast-forward ref update is possible.
+      if (strategy !== 'ff-only') {
+        throw new WorkspaceError(
+          'INVALID_STATE',
+          `"${target}" is not checked out; only ff-only merges are possible`,
+        );
+      }
+      const oldTip = await this.#git.output(['rev-parse', `refs/heads/${target}`], root);
+      const newTip = await this.#git.output(['rev-parse', `refs/heads/${workspace.branch}`], root);
+      if (!(await this.#git.succeeds(['merge-base', '--is-ancestor', oldTip, newTip], root))) {
+        throw new WorkspaceError(
+          'NOT_FAST_FORWARD',
+          `"${target}" cannot be fast-forwarded to ${workspace.branch}`,
+        );
+      }
+      await this.#git.run(
+        [
+          'update-ref',
+          '-m',
+          `harness: fast-forward to ${workspace.branch}`,
+          `refs/heads/${target}`,
+          newTip,
+          oldTip,
+        ],
+        {
+          cwd: root,
+        },
+      );
+    }
+
+    const commit = await this.#git.output(['rev-parse', `refs/heads/${target}`], root);
+    const updated = await this.#update(workspace, { status: 'merged', mergedInto: target });
+    return { merged: true, commit, workspace: updated };
+  }
+
+  async #resolveBase(root: string, base: string): Promise<string> {
+    if (base.trim().length === 0 || base.startsWith('-')) {
+      throw new WorkspaceError('INVALID_BASE', `Invalid base "${base}"`);
+    }
+    const result = await this.#git.run(['rev-parse', '--verify', '--quiet', `${base}^{commit}`], {
+      cwd: root,
+      allowFailure: true,
+    });
+    if (result.exitCode !== 0) {
+      throw new WorkspaceError('INVALID_BASE', `Base "${base}" does not resolve to a commit`);
+    }
+    return result.stdout.trim();
+  }
+
+  #generateTaskId(description: string | undefined): string {
+    const slug = (description ?? 'task')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 32)
+      .replace(/-+$/, '');
+    const stamp = this.#now().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+    return `${slug || 'task'}-${stamp}-${this.#randomSuffix()}`;
+  }
+
+  async #branchExists(root: string, branch: string): Promise<boolean> {
+    return this.#git.succeeds(['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], root);
+  }
+
+  async #commitsAhead(root: string, workspace: WorkspaceRecord): Promise<number> {
+    const count = await this.#git.output(
+      ['rev-list', '--count', `${workspace.baseCommit}..refs/heads/${workspace.branch}`],
+      root,
+    );
+    return Number.parseInt(count, 10) || 0;
+  }
+
+  /** Path of the worktree that has `branch` checked out, if any. */
+  async #worktreeWithBranch(root: string, branch: string): Promise<string | undefined> {
+    const list = await this.#git.output(['worktree', 'list', '--porcelain'], root);
+    let current: string | undefined;
+    for (const line of list.split('\n')) {
+      if (line.startsWith('worktree ')) current = line.slice('worktree '.length);
+      else if (line === `branch refs/heads/${branch}` && current !== undefined)
+        return path.resolve(current);
+    }
+    return undefined;
+  }
+
+  async #requireLive(taskId: string): Promise<WorkspaceRecord> {
+    const workspace = await this.require(taskId);
+    if (workspace.status === 'removed' || !existsSync(workspace.path)) {
+      throw new WorkspaceError('NOT_FOUND', `Worktree of "${taskId}" no longer exists`);
+    }
+    await this.#assertWorktree(workspace);
+    return workspace;
+  }
+
+  /** Guards against acting on the wrong directory (e.g. the user's main checkout). */
+  async #assertWorktree(workspace: WorkspaceRecord): Promise<void> {
+    const info = await this.detect(workspace.path);
+    if (info.root !== path.resolve(workspace.path) || info.branch !== workspace.branch) {
+      throw new WorkspaceError(
+        'WORKTREE_MISMATCH',
+        `${workspace.path} is not the worktree of branch ${workspace.branch}; refusing to touch it`,
+      );
+    }
+  }
+
+  async #update(
+    workspace: WorkspaceRecord,
+    patch: Partial<WorkspaceRecord>,
+  ): Promise<WorkspaceRecord> {
+    const updated = { ...workspace, ...patch, updatedAt: this.#now().toISOString() };
+    await this.#writeRecord(updated);
+    return updated;
+  }
+
+  async #writeRecord(record: WorkspaceRecord): Promise<void> {
+    const file = this.#metadataPath(record.taskId);
+    await mkdir(path.dirname(file), { recursive: true });
+    const temp = `${file}.${process.pid}.tmp`;
+    await writeFile(temp, `${JSON.stringify(record, null, 2)}\n`, 'utf8');
+    await rename(temp, file);
+  }
+
+  #metadataPath(taskId: string): string {
+    return path.join(this.root, METADATA_DIR, `${taskId}.json`);
+  }
+}
+
+/** Warnings about the source checkout that the user should know about. */
+export function describeSourceState(repository: RepositoryInfo, baseCommit: string): string[] {
+  const warnings: string[] = [];
+  const { staged, unstaged, untracked, conflicted } = repository.status;
+  if (repository.status.dirty) {
+    const parts = [
+      staged.length > 0 && `${staged.length} staged`,
+      unstaged.length > 0 && `${unstaged.length} modified`,
+      untracked.length > 0 && `${untracked.length} untracked`,
+      conflicted.length > 0 && `${conflicted.length} conflicted`,
+    ].filter(Boolean);
+    warnings.push(
+      `${repository.root} has uncommitted changes (${parts.join(', ')}) that are NOT included in the workspace, which starts from commit ${baseCommit.slice(0, 12)}. They were left untouched.`,
+    );
+  }
+  if (repository.operationInProgress) {
+    warnings.push(
+      `A ${repository.operationInProgress} is in progress in ${repository.root}; its partial state is not included.`,
+    );
+  }
+  return warnings;
+}
+
+async function askApproval(
+  approve: WorkspaceApproval | undefined,
+  request: WorkspaceApprovalRequest,
+): Promise<boolean> {
+  if (!approve) return false;
+  try {
+    // Typed boolean, but approvers are user code: anything but `true` refuses.
+    const answer: unknown = await approve(request);
+    return answer === true;
+  } catch {
+    return false;
+  }
+}
+
+function emptySummary(commitsAhead: number): ChangeSummary {
+  return {
+    filesChanged: 0,
+    additions: 0,
+    deletions: 0,
+    untrackedFiles: 0,
+    binaryFiles: 0,
+    commitsAhead,
+    uncommitted: false,
+  };
+}
+
+function isInside(parent: string, child: string): boolean {
+  const relative = path.relative(parent, child);
+  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
+}

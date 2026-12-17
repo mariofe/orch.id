@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { AgentErrorCode } from '../core/agent/errors.js';
 import type { AgentExecutionMode } from '../core/agent/request.js';
 import { HarnessError } from '../core/errors.js';
+import type { RunWorkspace } from '../workspace/lifecycle.js';
 
 /**
  * Workflow definitions: *what* to run. Pure data plus small deterministic
@@ -111,6 +112,10 @@ export interface WorkflowContext<TInput> {
   require<T>(step: StepRef<T>): T;
   /** How many times a step has been entered in this run. */
   visits(step: StepRef<unknown> | string): number;
+  /** Directory agent steps run in (the task worktree when the run has a workspace). */
+  readonly workingDirectory: string | undefined;
+  /** The run's isolated Git workspace, if it has one. */
+  readonly workspace: RunWorkspace | undefined;
   /** Set when this step was entered through another step's `onFailure`. */
   readonly failure: { readonly stepId: string; readonly failure: StepFailure } | undefined;
 }
@@ -183,6 +188,11 @@ export interface ToolStep<TInput, TOut> extends StepBase<TInput, TOut> {
 export const ValidationResultSchema = z.object({
   passed: z.boolean(),
   issues: z.array(z.string()).optional(),
+  /**
+   * Structured, plain-data details (e.g. a command validation report). Kept in
+   * the step output and, on failure, in `failure.details` for recovery steps.
+   */
+  details: z.record(z.string(), z.unknown()).optional(),
 });
 export type ValidationResult = z.input<typeof ValidationResultSchema>;
 
@@ -190,6 +200,7 @@ export type ValidationResult = z.input<typeof ValidationResultSchema>;
 export const ValidationReportSchema = z.object({
   passed: z.boolean(),
   issues: z.array(z.string()),
+  details: z.record(z.string(), z.unknown()).optional(),
 });
 export type ValidationReport = z.output<typeof ValidationReportSchema>;
 

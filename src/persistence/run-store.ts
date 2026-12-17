@@ -1,3 +1,4 @@
+import type { RunWorkspace, WorkspaceFinalization } from '../workspace/lifecycle.js';
 import type { AgentExecutionMode } from '../core/agent/request.js';
 import type { TokenUsage } from '../core/agent/response.js';
 import type { WorkflowRunStatus } from '../orchestration/state-machine.js';
@@ -58,9 +59,19 @@ export interface WorkflowRunState {
   readonly attempts: readonly StepAttemptRecord[];
   readonly transitions: readonly TransitionRecord[];
   readonly error?: WorkflowRunFailure;
+  readonly workspace?: WorkflowRunWorkspace;
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly finishedAt?: string;
+}
+
+/** The isolated workspace a run executed in, and what happened to it. */
+export interface WorkflowRunWorkspace extends RunWorkspace {
+  /** E.g. uncommitted user changes that were not included. */
+  readonly warnings: readonly string[];
+  readonly finalization?: WorkspaceFinalization;
+  /** Set when finalizing failed; the workspace is then left as it was. */
+  readonly finalizeError?: string;
 }
 
 /** Persistence port for run state. */

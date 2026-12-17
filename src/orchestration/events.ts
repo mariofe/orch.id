@@ -4,6 +4,7 @@ import type {
   TransitionRecord,
   WorkflowRunFailure,
 } from '../persistence/run-store.js';
+import type { RunWorkspace, WorkspaceFinalization } from '../workspace/lifecycle.js';
 import type { ApprovalContent, StepFailure, StepKind } from '../workflows/workflow.js';
 import type { WorkflowRunStatus } from './state-machine.js';
 
@@ -50,6 +51,17 @@ export type WorkflowEventPayload =
       readonly stepId: string;
       readonly attempt: number;
       readonly event: AgentExecutionEvent;
+    }
+  | {
+      readonly type: 'workspace-created';
+      readonly workspace: RunWorkspace;
+      readonly warnings: readonly string[];
+    }
+  | {
+      readonly type: 'workspace-finalized';
+      readonly workspace: RunWorkspace;
+      readonly finalization?: WorkspaceFinalization;
+      readonly error?: string;
     }
   | {
       readonly type: 'run-finished';

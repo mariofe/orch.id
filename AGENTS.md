@@ -14,8 +14,9 @@ directly.
 
 Status: **early.** Implemented so far: the provider-independent agent layer
 (`src/core/agent/`), the Claude Code and Codex CLI adapters, a mock provider, and the
-`providers` and `doctor` commands, and the deterministic workflow engine with an
-in-memory run store. Not yet built: durable persistence, resuming runs, a CLI command
+`providers` and `doctor` commands, the deterministic workflow engine with an
+in-memory run store, Git worktree workspaces for isolating task changes, and
+command-based code validation. Not yet built: durable persistence, resuming runs, a CLI command
 to run workflows, and the context port (still provisional).
 
 ## Commands
@@ -56,6 +57,13 @@ src/
                     define.ts (defineWorkflow: static validation)
   orchestration/    orchestrator.ts (WorkflowEngine), state-machine.ts (run lifecycle),
                     events.ts, approvals.ts (ApprovalHandler, denyAllApprovals)
+  workspace/        git.ts (GitClient, forbidden subcommands), repository.ts (detect, status),
+                    changes.ts (changed files, diff, line counts), manager.ts
+                    (WorkspaceManager), lifecycle.ts (port used by the engine)
+  validation/       commands.ts (schema), project-config.ts (.harness/config.json),
+                    detect.ts (suggestions), authorization.ts (ValidationPlan, trust store),
+                    runner.ts (ValidationRunner), output.ts (filtering, diagnostics),
+                    workflow.ts (runValidationCommands, feedback helpers)
   cli/              Commander program, commands, entry point (main.ts)
   container.ts      Composition root: the only place concrete classes are chosen
   index.ts          Public library exports
@@ -135,7 +143,8 @@ Everything outside `src/providers/` uses only these types. No provider-specific 
 ### 2. Layering and dependency direction
 
 ```
-cli ──► container ──► orchestration ──► workflows, context, persistence ──► core
+cli ──► container ──► orchestration ──► workflows, context, persistence, workspace ──► core
+                   └──► validation ──► workflows (types), workspace/git, infrastructure
                └──► providers ──► infrastructure ──► core
 ```
 
@@ -253,6 +262,106 @@ succeeded | failed | canceled`. Every status change goes through
 - **Events**: `run-status`, `step-started`/`-succeeded`/`-failed`/`-retrying`,
   `transition`, `approval-requested`, `agent-event`, `run-finished`. Listener errors
   are isolated.
+
+### 10. Git workspaces (`src/workspace/`)
+
+Each task can run in its own Git worktree on its own branch
+(`<branchPrefix><taskId>`, default `harness/`). **Worktrees isolate changes; they are
+not a security sandbox.** The agent's own permission mode is the only access control,
+and refs, objects and config are shared with the main repository.
+
+Rules. Keep them when changing this module:
+
+- **The user's checkout is read-only to us.** Never stash, reset, checkout, restore,
+  clean or switch in it. `GitClient` refuses those subcommands, plus `push`, `rebase`,
+  `gc`, `prune` and `filter-branch`, for every call; it also skips global options like
+  `-c` when finding the subcommand. Uncommitted user changes are reported as a warning
+  (`describeSourceState`) and are not included.
+- **Explicit base.** `create` takes a base commit-ish, resolves it to a SHA once and
+  records both. Option-like refs (`-…`) are rejected.
+- **Approval.** `remove` of a workspace with uncommitted changes, untracked files or
+  unmerged commits, and every `merge`, need an approval callback that returns exactly
+  `true`. A missing, throwing or non-boolean approver refuses.
+- **Preserve failures.** Failed and canceled workspaces can't be removed without
+  `includeFailed` (plus approval if they hold changes). Merging them is refused.
+- **Merge** fast-forwards by default. With the target checked out, it runs in that
+  worktree, but only if it has no tracked changes and no operation in progress. A
+  conflicting `--no-ff` merge is aborted, which restores the previous state. A target
+  that isn't checked out is only fast-forwarded with a compare-and-swap `update-ref`.
+- **Never push.** Nothing in the harness talks to remotes.
+- **Git runs non-interactively**: `GIT_TERMINAL_PROMPT=0`, a `cat` pager and C locale.
+  Output is parsed in `-z`/porcelain form; stderr in errors is redacted.
+- **Metadata** (`<root>/.workspaces/<taskId>.json`, Zod-validated) and worktrees live
+  under the workspace root. The root must be outside the repository. It defaults to
+  `~/.codexclaude-harness/worktrees` (config `workspaces.root`).
+
+Engine integration: `run(..., { workspace: { repository, base, taskId?, cleanup? } })`
+creates the worktree after all preflight checks, so a refused run creates nothing. The
+worktree is then the working directory for every agent step. Steps can see it as
+`ctx.workspace` / `ctx.workingDirectory`, the run state records it under `workspace`,
+and the events are `workspace-created` (with warnings) and `workspace-finalized`. Before
+the terminal status, `finalize` records the outcome. With the default
+`remove-if-unchanged` policy, only a successful run that left no changes is removed.
+Everything else is kept for review, or preserved for debugging. A finalize error is
+recorded and never fails the run. Merging is not a workflow step: it needs a human's
+approval through `WorkspaceManager.merge`.
+
+Tests for this module use real `git` in temporary repositories (`test/workspace/git-repo.ts`).
+They run with `GIT_CONFIG_GLOBAL` pointed at a temp file and `GIT_CONFIG_NOSYSTEM`,
+so the user's signing, hooks and aliases can't leak in.
+
+### 11. Code validation (`src/validation/`)
+
+Validation means running real commands and reading their exit codes. **Never ask an
+LLM whether code is correct**, and never derive a verdict from output text: exit code
+0 passes, anything else (non-zero, timeout, cancel, failure to start) fails.
+
+- **Commands** are argv arrays (`run: ["npm", "run", "test"]`), executed through
+  `ProcessRunner` **without a shell**. `cwd` is relative to the workspace and checked
+  not to escape it, including through symlinks. Kinds: `typecheck`, `lint`,
+  `unit-test`, `integration-test`, `build`, `custom`. The environment adds `CI=true`
+  and no-color/non-interactive variables; the default timeout is 10 min, the max 1 h.
+- **Authorization.** The runner executes only `ValidationPlan` instances. Ways to get
+  one:
+  - `ValidationPlan.fromCode(...)`, for commands written in harness or workflow code.
+  - `authorizeValidation(...)`, for commands from a repository (`.harness/config.json`
+    or `detectProject` suggestions). It requires a fingerprint (sha256 of the
+    repository root plus the canonical commands) that is already in the
+    `ValidationTrustStore`, or an approver that returns exactly `true`.
+
+  The trust file lives outside repositories (mode 0600). Changing any command,
+  argument, cwd, env or timeout changes the fingerprint and requires approval again.
+  Plans are deep-frozen.
+
+- **Load project config from the base commit** (`loadProjectConfig({ ref, git })`)
+  and authorize it **before** the run, so an agent editing `.harness/config.json` in
+  its worktree can't change what runs. Note that authorization covers _which
+  commands_ run, not what the code under test does: running tests executes
+  workspace code, which an agent may have written. Worktrees are not a sandbox, and
+  commands inherit the harness environment.
+- **Detection** (`detectProject`) reads files only: lockfiles and the
+  `packageManager` field (npm, pnpm, yarn, bun), `package.json` scripts,
+  `tsconfig.json`, ESLint configs, `Cargo.toml` and `go.mod`. Local binaries are
+  suggested in no-download form (`npm exec --no --`). Detection never executes
+  anything.
+- **Results** (`ValidationRunReport`, Zod schema) hold, per command: argv and display
+  command, cwd, exit code, duration, status, `passed`, filtered output, diagnostics
+  (tsc, ESLint stylish, `file:line:col: error`) and `logPath`. The complete log is
+  written under `validation.logDirectory`, outside workspaces, so logs never show up
+  in the task's diff. Excerpts, logs and command lines are redacted.
+- **Filtering** (`extractRelevantOutput`):
+  - Normalisation: strips ANSI codes and `\r` redraws, and collapses repeated lines.
+  - Selection: keeps windows around error-like lines plus the tail, and replaces
+    the rest with `… N lines omitted …`.
+  - Caps: 60 lines and 6000 chars by default.
+  - Passing commands get a 5-line tail.
+- **Workflow integration**:
+  - `step.validation({ validate: runValidationCommands({ runner, plan }) })` runs
+    the plan in `ctx.workingDirectory` (the task worktree), with the step's signal.
+  - Validation results can carry plain-data `details`. The engine keeps them in the
+    step output and in `failure.details`, so a recovery step reads
+    `validationReportOf(ctx.failure?.failure)`. `formatValidationFeedback(report)`
+    turns that into a prompt.
 
 ## TypeScript and tooling conventions
 
