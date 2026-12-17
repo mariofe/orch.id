@@ -24,6 +24,21 @@ export interface AgentCapabilities {
   readonly tokenUsage: boolean;
 }
 
+/** Result of a provider's self-check (`harness doctor`). */
+export interface ProviderHealth {
+  readonly providerId: string;
+  readonly installed: boolean;
+  readonly version?: string;
+  /** `undefined` when authentication cannot be verified without running the agent. */
+  readonly authenticated: boolean | undefined;
+  /** Non-sensitive description of the credential kind, e.g. `claude.ai`, `chatgpt`, `api-key`. */
+  readonly authMethod?: string;
+  /** Installed, compatible and (where verifiable) authenticated. */
+  readonly available: boolean;
+  /** Human-readable reasons why the provider is not (fully) available. */
+  readonly problems: readonly string[];
+}
+
 export interface AgentRunContext {
   /**
    * Combined cancellation signal (caller signal + timeout). Providers must
@@ -47,5 +62,9 @@ export interface AgentProvider {
   readonly id: string;
   readonly displayName: string;
   readonly capabilities: AgentCapabilities;
+  /** Used by `executeAgent` when neither the request nor the caller sets a timeout. */
+  readonly defaultTimeoutMs?: number | undefined;
   run(request: AgentRequest, context: AgentRunContext): Promise<AgentResponse>;
+  /** Checks installation, compatibility and authentication without spending tokens. */
+  checkHealth?(signal?: AbortSignal): Promise<ProviderHealth>;
 }

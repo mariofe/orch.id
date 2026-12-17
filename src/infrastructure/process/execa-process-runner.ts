@@ -9,6 +9,18 @@ export class ProcessSpawnError extends HarnessError {
   }
 }
 
+/** An execa line transform that observes each line and passes it through unchanged. */
+function lineTap(onLine: (line: string) => void) {
+  return function* (line: string) {
+    try {
+      onLine(line);
+    } catch {
+      // A listener bug must not break output capture or kill the process.
+    }
+    yield line;
+  };
+}
+
 /**
  * `ProcessRunner` backed by execa. Arguments are passed as an array and no
  * shell is used, which avoids quoting/injection issues and behaves the same
@@ -28,6 +40,8 @@ export class ExecaProcessRunner implements ProcessRunner {
       ...(request.timeoutMs !== undefined && { timeout: request.timeoutMs }),
       ...(request.signal && { cancelSignal: request.signal }),
       ...(request.input === undefined ? { stdin: 'ignore' as const } : { input: request.input }),
+      ...(request.onStdoutLine && { stdout: [lineTap(request.onStdoutLine)] }),
+      ...(request.onStderrLine && { stderr: [lineTap(request.onStderrLine)] }),
     });
 
     const spawnFailed =

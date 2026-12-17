@@ -11,15 +11,23 @@ export const AgentErrorCodeSchema = z.enum([
   'INVALID_REQUEST',
   /** The provider cannot honour part of the request (model, session, schema, write mode). */
   'UNSUPPORTED_CAPABILITY',
-  /** The provider's CLI is missing, not authenticated, or otherwise unusable. */
+  /** The provider's CLI is missing or otherwise unusable. */
   'PROVIDER_UNAVAILABLE',
-  /** The provider ran but failed (non-zero exit, unparseable output, crash). */
+  /** The CLI is not signed in, or its credentials were rejected or expired. */
+  'AUTHENTICATION_FAILED',
+  /** Rate, session or usage limit reached. Retryable after a delay. */
+  'RATE_LIMITED',
+  /** The requested model does not exist or the account cannot use it. */
+  'MODEL_UNAVAILABLE',
+  /** The provider ran but failed (non-zero exit, crash, agent-side error). */
   'PROVIDER_FAILURE',
+  /** The provider's output could not be parsed (unexpected format). */
+  'INVALID_RESPONSE',
   /** The agent's structured output did not match the requested schema. */
   'INVALID_OUTPUT',
   'TIMEOUT',
   'CANCELED',
-  /** A session cannot be continued (no session id was established). */
+  /** A session cannot be continued (unknown id, or no session id was established). */
   'SESSION_UNAVAILABLE',
   /** A session turn was started while another turn was still running. */
   'SESSION_BUSY',
@@ -36,7 +44,7 @@ export const AgentErrorInfoSchema = z.object({
 });
 export type AgentErrorInfo = z.infer<typeof AgentErrorInfoSchema>;
 
-const RETRYABLE_BY_DEFAULT: ReadonlySet<AgentErrorCode> = new Set(['TIMEOUT']);
+const RETRYABLE_BY_DEFAULT: ReadonlySet<AgentErrorCode> = new Set(['TIMEOUT', 'RATE_LIMITED']);
 
 export interface AgentExecutionErrorOptions extends ErrorOptions {
   readonly retryable?: boolean;

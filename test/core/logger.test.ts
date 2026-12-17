@@ -12,4 +12,11 @@ describe('createStreamLogger', () => {
 
     expect(lines).toEqual(['[warn] careful {"step":"plan"}\n']);
   });
+
+  it('redacts secrets at the sink', () => {
+    const lines: string[] = [];
+    const logger = createStreamLogger({ write: (l) => lines.push(l) });
+    logger.info('env', { ANTHROPIC_API_KEY: 'sk-ant-abcdefghijklmnopqrstu' });
+    expect(lines[0]).not.toContain('abcdefghijklmnopqrstu');
+  });
 });

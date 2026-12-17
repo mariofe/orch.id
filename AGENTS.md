@@ -12,11 +12,11 @@ software-development workflows (plan → implement → review, etc.) against **a
 target repositories**. It is not itself an LLM client: it does not call model APIs
 directly.
 
-Status: **early.** The provider-independent agent layer (`src/core/agent/`) and a mock
-provider are implemented. The real CLI adapters and the orchestrator are deliberately
-unimplemented (`NotImplementedError`). The ports for context,
-persistence and workflows are provisional and should be refined when the first real
-workflow needs them, not before.
+Status: **early.** Implemented so far: the provider-independent agent layer
+(`src/core/agent/`), the Claude Code and Codex CLI adapters, a mock provider, and the
+`providers` and `doctor` commands, and the deterministic workflow engine with an
+in-memory run store. Not yet built: durable persistence, resuming runs, a CLI command
+to run workflows, and the context port (still provisional).
 
 ## Commands
 
@@ -40,23 +40,30 @@ src/
     agent/          Agent abstraction: request/response/events/errors, capabilities,
                     AgentRegistry, executeAgent, AgentSession, abort helpers
     errors.ts       HarnessError base class
-    logger.ts       Logger port
+    logger.ts       Logger port (redacts secrets at the sink)
+    redact.ts       redactSecrets()
   config/           Zod config schema and loader (harness.config.json)
   providers/        Provider adapters (the only provider-specific code)
-    claude-code/    Claude Code CLI adapter (stub)
-    codex/          Codex CLI adapter (stub)
+    claude-code/    Claude Code CLI adapter: args.ts, stream.ts (stream-json parser), provider
+    codex/          Codex CLI adapter: args.ts, events.ts (JSONL parser), provider
+    shared/         Error classification, output capture, bypass-flag guard, health helpers
     mock/           MockAgentProvider: scripted, in-memory, for tests
   infrastructure/
     process/        ProcessRunner port + execa implementation
   context/          Context gathering for target repos (port only)
-  persistence/      Run records / RunStore (port only)
-  workflows/        Workflow definitions (port only)
-  orchestration/    Workflow execution engine (dependencies type only)
+  persistence/      run-store.ts: WorkflowRunState, WorkflowRunStore port, InMemoryWorkflowRunStore
+  workflows/        workflow.ts (types, END, errors, contract schemas), steps.ts (stepsFor),
+                    define.ts (defineWorkflow: static validation)
+  orchestration/    orchestrator.ts (WorkflowEngine), state-machine.ts (run lifecycle),
+                    events.ts, approvals.ts (ApprovalHandler, denyAllApprovals)
   cli/              Commander program, commands, entry point (main.ts)
   container.ts      Composition root: the only place concrete classes are chosen
   index.ts          Public library exports
 test/               Vitest tests, mirroring src/
-docs/spikes/        Early throwaway prototypes of the adapters; reference only, not compiled
+  helpers/          FakeProcessRunner (scripted subprocesses) + fixture loader
+  fixtures/         Real-shaped CLI output (JSONL) for adapter tests
+docs/providers.md   Provider setup, permissions, limitations: READ before touching adapters
+docs/spikes/        Superseded pre-project prototypes; not compiled, safe to delete
 ```
 
 ## Architectural decisions
@@ -76,6 +83,11 @@ Everything outside `src/providers/` uses only these types. No provider-specific 
   (`succeeded` | `failed` | `timed-out` | `canceled`) with `output`,
   `structuredOutput` (success only, typed `T`), `sessionId`, `durationMs`, `usage`,
   `exitCode`, and `error` (present exactly when not succeeded).
+- **Error codes** (`AgentErrorCode`): `INVALID_REQUEST`, `UNSUPPORTED_CAPABILITY`,
+  `PROVIDER_UNAVAILABLE`, `AUTHENTICATION_FAILED`, `RATE_LIMITED` (retryable),
+  `MODEL_UNAVAILABLE`, `PROVIDER_FAILURE`, `INVALID_RESPONSE` (unparseable CLI
+  output), `INVALID_OUTPUT` (schema mismatch), `TIMEOUT` (retryable), `CANCELED`,
+  `SESSION_UNAVAILABLE`, `SESSION_BUSY`.
 - **Failures are values.** Every _execution_ outcome, including a provider throwing,
   resolves as an `AgentResponse`. `executeAgent` rejects only for problems with the
   request itself (`INVALID_REQUEST`, `UNSUPPORTED_CAPABILITY`) and sessions reject
@@ -190,6 +202,58 @@ cli ──► container ──► orchestration ──► workflows, context, pe
 - Node ≥ 22.13 (see `engines`, `.nvmrc`). `@types/node` tracks the minimum supported
   major so newer-only APIs are caught by the typechecker.
 
+### 9. Workflow orchestration (`src/workflows/`, `src/orchestration/`)
+
+A workflow is an ordered list of steps defined in code. There are four step kinds:
+`agent` (LLM via `executeAgent`), `tool` (deterministic function), `validation`
+(deterministic check returning `{ passed, issues }`) and `approval` (human gate). Build
+steps with `stepsFor(InputSchema)` so contexts are typed, and assemble them with
+`defineWorkflow`. It validates structure up front: ids, transition targets, retry
+bounds, `sessionFrom`, and self-loops (which need `maxVisits`).
+
+**LLMs never control the workflow.** This is the central rule; keep it when extending
+the engine.
+
+- Transition targets are fixed at definition time. `next` is either a target or an
+  ordered list of `{ to, when }` rules. `when` is developer code over the step's
+  **validated** output and must return a boolean (`INVALID_TRANSITION` otherwise). No
+  match falls through to the next step in definition order, or `END` after the last
+  step. Never add a feature where an output field names the next step.
+- Permissions are fixed per step (`mode`). The run must pass `allowWrite: true` for
+  write steps. `agentOverrides` can change the provider but never the mode.
+- Approval gates are decided only by the injected `ApprovalHandler`. The default
+  rejects everything, and invalid or throwing decisions count as rejections.
+- Every step output is validated against its contract (`outputSchema`). Agent steps
+  with `output` send it to the agent as structured output. Failure codes are
+  `INVALID_OUTPUT` (agent), `INVALID_STEP_OUTPUT` (tool/validation result) and
+  `INVALID_WORKFLOW_OUTPUT` (final `result`).
+
+Execution rules:
+
+- **State machine** (`state-machine.ts`): `pending → running ⇄ awaiting-approval →
+succeeded | failed | canceled`. Every status change goes through
+  `assertRunTransition`.
+- **Fails fast, before the run starts**: invalid input and every configuration problem
+  (unknown agent, missing capability, write not allowed, missing `workingDirectory`)
+  throw a `WorkflowError`. After the run starts, everything is a `WorkflowRunResult`
+  with `status`.
+- **Bounded**: `retry.maxAttempts` ≤ 10 per visit, optional `maxVisits` per step, and
+  `maxStepExecutions` per run (default 100, max 1000), so every run terminates.
+- **Retries**: by default only failures with `retryable` set, plus `INVALID_OUTPUT` and
+  `INVALID_RESPONSE`. Cancellation is never retried. Tools control retry behaviour by
+  throwing `StepError`.
+- **Failure routing**: `onFailure: 'step-id'` routes to a recovery step (e.g. `fix`)
+  after retries are exhausted. That step sees `ctx.failure`.
+- **Timeouts and cancellation**: `timeoutMs` applies per attempt; a timeout becomes a
+  `TIMEOUT` failure and is retryable. Cancel with `signal` or `engine.cancel(runId)`.
+  A hanging tool or approval is abandoned rather than awaited.
+- **State**: `WorkflowRunState` (outputs, visits, attempts with agent
+  session/usage, transitions, error) is saved after every change. The in-memory store
+  deep-copies, so stored values must be plain data.
+- **Events**: `run-status`, `step-started`/`-succeeded`/`-failed`/`-retrying`,
+  `transition`, `approval-requested`, `agent-event`, `run-finished`. Listener errors
+  are isolated.
+
 ## TypeScript and tooling conventions
 
 - ESM only (`"type": "module"`, `module: NodeNext`). Relative imports **must** use the
@@ -208,24 +272,36 @@ cli ──► container ──► orchestration ──► workflows, context, pe
   fake `ProcessRunner`; don't spawn the real `claude`/`codex` binaries in the default
   test suite.
 
-## Provider adapters (next steps)
+## Provider adapters
 
-Early spikes live in `docs/spikes/`. Notes from them for when the adapters are
-implemented:
+User-facing details live in `docs/providers.md`. These are the rules for changing
+the adapters:
 
-- **Claude Code**: `claude -p <prompt> --output-format json`; the JSON contains
-  `result`, `session_id`, `is_error`. Read-only via restricting tools
-  (`--allowedTools Read,Grep,Glob`). Resume with `--resume <session_id>`. Verify flags
-  against `claude --help` for the installed version before relying on them.
-- **Codex**: `codex exec --sandbox read-only|workspace-write <prompt>`. Check
-  `codex exec --help` for JSON output and session-resume options before
-  implementing; don't parse free-form text if a structured mode exists.
-- Both: pass `context.signal` to the `ProcessRunner` (`executeAgent` already folds
-  `timeoutMs` into it), return `durationMs` and `exitCode`, map usage into
-  `TokenUsage`, parse CLI JSON with a Zod schema, and set `structuredOutput` from the
-  CLI's structured mode using `context.outputJsonSchema`. Map a missing binary to
-  `PROVIDER_UNAVAILABLE`. The `capabilities` declared on the stubs are intentions and
-  must be checked against the real CLIs.
+- **Verify CLI behaviour; don't assume it.** Flags were taken from the installed CLIs'
+  `--help` and checked with live runs (Claude Code 2.1.348, codex-cli 0.177.4). Each
+  adapter lists the flags it relies on (`CLAUDE_REQUIRED_FLAGS`,
+  `CODEX_*_REQUIRED_FLAGS`), and `doctor` checks them against `--help`. When you use
+  a new flag, add it there.
+- **Never bypass protections.** No `--dangerously-*`, `bypassPermissions`,
+  `danger-full-access`, `--full-auto`, `--approve-for-me`, and no Codex `-c`
+  overrides. `assertNoBypassFlags` enforces this at runtime, and the args tests
+  enforce it for every mode. Read-only must be enforced by the CLI itself (Claude:
+  tools removed; Codex: sandbox), not by the prompt.
+- **Prompts go on stdin**, never in argv.
+- **Parse, don't trust.** Every CLI JSON line goes through a `looseObject` Zod schema
+  that names only the fields used. Unknown event types are ignored. Exit 0 without a
+  final result is `INVALID_RESPONSE`.
+- **Classify errors** with `classifyErrorMessage` (HTTP status first, then message
+  patterns). When you see a new CLI error wording, add a pattern and a test case.
+- **Secrets**: stderr diagnostics, `processOutput` and error messages are redacted.
+  Health checks read only `loggedIn` / auth kind, never email, org or key fragments.
+- **JSON Schema** for `outputSchema` goes through `toPortableJsonSchema` (no
+  `$schema`; closed objects). Codex additionally needs every property `required`.
+- **Tests use `FakeProcessRunner` and `test/fixtures/`.** Never spawn the real CLIs
+  in the suite. When a CLI's output format changes, capture a sanitized real sample
+  (replace ids, paths and emails) as a fixture.
+- **Manual live check** (spends a few tokens): `npm run build && node dist/cli/main.js
+doctor`, then a read-only `executeAgent` call per provider in a scratch Git repo.
 
 ## Adding things
 
@@ -233,8 +309,15 @@ implemented:
   `capabilities`, take a `ProcessRunner` via the constructor, add its config block to
   `HarnessConfigSchema.providers`, register it in `container.ts`, test it through
   `executeAgent` with a fake runner.
-- **Orchestration tests**: build an `AgentRegistry` with `MockAgentProvider`s; never
-  spawn real CLIs or spend tokens in the default test suite.
+- **Orchestration tests**: build an `AgentRegistry` with `MockAgentProvider`s (see
+  `test/orchestration/fixtures.ts`); never spawn real CLIs or spend tokens in the
+  default test suite.
+- **New workflow**: define it with `stepsFor` + `defineWorkflow`. Every agent step
+  needs an `output` schema if later rules or steps depend on its answer. Route on
+  validated fields, never on free text.
+- **New step kind**: extend the `WorkflowStep` union, `stepsFor`, `#attempt` in the
+  engine (validate its result) and `defineWorkflow` checks. The `switch` is exhaustive,
+  so the compiler points at every place.
 - **New CLI command**: add `src/cli/commands/<name>.ts` exporting a
   `register<Name>Command(program, ctx)` function, register it in `program.ts`, test
   via `createProgram(...)` with injected IO.

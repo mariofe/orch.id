@@ -20,6 +20,15 @@ interface AgentResponseBase {
   readonly usage?: TokenUsage;
   /** Exit code of the provider process, when there was one. */
   readonly exitCode?: number;
+  /** Raw process output for debugging; secrets redacted, possibly truncated. */
+  readonly processOutput?: ProcessOutputCapture;
+}
+
+export interface ProcessOutputCapture {
+  readonly stdout: string;
+  readonly stderr: string;
+  /** True when either stream was cut to its most recent part. */
+  readonly truncated: boolean;
 }
 
 export interface AgentSuccessResponse<T = unknown> extends AgentResponseBase {

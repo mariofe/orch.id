@@ -1,3 +1,5 @@
+import { redactSecrets } from './redact.js';
+
 /**
  * Minimal structured logger port. Diagnostics go to stderr so that stdout
  * stays reserved for command output (and stays machine-parseable).
@@ -31,7 +33,8 @@ export function createStreamLogger(options: StreamLoggerOptions = {}): Logger {
   const log = (level: LogLevel, message: string, fields?: LogFields): void => {
     if (LEVEL_ORDER[level] < threshold) return;
     const suffix = fields && Object.keys(fields).length > 0 ? ` ${JSON.stringify(fields)}` : '';
-    write(`[${level}] ${message}${suffix}\n`);
+    // Redact at the sink as a last line of defence against leaking credentials.
+    write(redactSecrets(`[${level}] ${message}${suffix}`) + '\n');
   };
 
   return {

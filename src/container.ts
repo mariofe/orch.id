@@ -5,6 +5,9 @@ import type { ProcessRunner } from './infrastructure/process/process-runner.js';
 import { ClaudeCodeProvider } from './providers/claude-code/claude-code-provider.js';
 import { CodexProvider } from './providers/codex/codex-provider.js';
 import { AgentRegistry } from './core/agent/registry.js';
+import type { ApprovalHandler } from './orchestration/approvals.js';
+import { WorkflowEngine } from './orchestration/orchestrator.js';
+import { InMemoryWorkflowRunStore, type WorkflowRunStore } from './persistence/run-store.js';
 
 /**
  * Composition root. This is the only place that chooses concrete
@@ -15,11 +18,16 @@ export interface Container {
   readonly logger: Logger;
   readonly processRunner: ProcessRunner;
   readonly agents: AgentRegistry;
+  readonly runStore: WorkflowRunStore;
+  readonly workflows: WorkflowEngine;
 }
 
 export interface ContainerOverrides {
   readonly logger?: Logger;
   readonly processRunner?: ProcessRunner;
+  readonly runStore?: WorkflowRunStore;
+  /** Decides workflow approval gates. Default: reject everything. */
+  readonly approvals?: ApprovalHandler;
 }
 
 export function createContainer(
@@ -36,14 +44,27 @@ export function createContainer(
     new ClaudeCodeProvider({
       processRunner,
       defaultTimeoutMs: claude.timeoutMs,
-      ...(claude.executable === undefined ? {} : { executable: claude.executable }),
+      allowedTools: claude.allowedTools,
+      ...(claude.executable !== undefined && { executable: claude.executable }),
+      ...(claude.model !== undefined && { defaultModel: claude.model }),
     }),
     new CodexProvider({
       processRunner,
       defaultTimeoutMs: codex.timeoutMs,
-      ...(codex.executable === undefined ? {} : { executable: codex.executable }),
+      skipGitRepoCheck: codex.skipGitRepoCheck,
+      ...(codex.executable !== undefined && { executable: codex.executable }),
+      ...(codex.model !== undefined && { defaultModel: codex.model }),
     }),
   ]);
 
-  return { config, logger, processRunner, agents };
+  const runStore = overrides.runStore ?? new InMemoryWorkflowRunStore();
+  const workflows = new WorkflowEngine({
+    agents,
+    store: runStore,
+    defaultAgent: config.defaultProvider,
+    logger,
+    ...(overrides.approvals && { approvals: overrides.approvals }),
+  });
+
+  return { config, logger, processRunner, agents, runStore, workflows };
 }

@@ -2,6 +2,7 @@ import { Command } from 'commander';
 
 import { loadConfig } from '../config/config.js';
 import { createContainer, type Container } from '../container.js';
+import { registerDoctorCommand } from './commands/doctor.js';
 import { registerProvidersCommand } from './commands/providers.js';
 
 export interface CliIO {
@@ -42,6 +43,7 @@ export function createProgram(deps: ProgramDependencies): Command {
   const getContainer = () => deps.createContainer(program.opts<GlobalOptions>());
 
   registerProvidersCommand(program, { io: deps.io, getContainer });
+  registerDoctorCommand(program, { io: deps.io, getContainer });
 
   return program;
 }

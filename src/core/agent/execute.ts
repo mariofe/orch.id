@@ -14,7 +14,7 @@ import type { AgentFailureResponse, AgentResponse } from './response.js';
 
 export interface ExecuteAgentOptions {
   readonly onEvent?: AgentExecutionEventListener;
-  /** Applied when the request has no `timeoutMs`. */
+  /** Applied when the request has no `timeoutMs`; overrides `provider.defaultTimeoutMs`. */
   readonly defaultTimeoutMs?: number;
   /**
    * After an abort, how long to wait for the provider to wind down and return
@@ -66,7 +66,10 @@ export async function executeAgent<T = unknown>(
     ...(request.sessionId !== undefined && { sessionId: request.sessionId }),
   });
 
-  const abort = linkAbort(request.signal, request.timeoutMs ?? options.defaultTimeoutMs);
+  const abort = linkAbort(
+    request.signal,
+    request.timeoutMs ?? options.defaultTimeoutMs ?? provider.defaultTimeoutMs,
+  );
   const startedAt = performance.now();
   // A function, not a property read: TS would otherwise keep the narrowing from
   // the pre-run check across the await, although the signal can abort meanwhile.
@@ -159,7 +162,7 @@ function assertCapabilities(provider: AgentProvider, request: AgentRequest): voi
 function toJsonSchema(schema: z.ZodType): Record<string, unknown> {
   try {
     // `input`: the agent produces the value the schema parses, before any transforms.
-    return z.toJSONSchema(schema, { io: 'input' });
+    return toPortableJsonSchema(z.toJSONSchema(schema, { io: 'input' }));
   } catch (error) {
     throw new AgentExecutionError(
       'INVALID_REQUEST',
@@ -167,6 +170,50 @@ function toJsonSchema(schema: z.ZodType): Record<string, unknown> {
       { cause: error },
     );
   }
+}
+
+/**
+ * Makes a generated JSON Schema acceptable to the provider CLIs (verified
+ * against Claude Code 2.1 and Codex 0.177):
+ * - drops `$schema`: Claude Code's validator rejects the draft 2020-12 meta-schema URI;
+ * - closes objects (`additionalProperties: false`) unless the schema says
+ *   otherwise: required by OpenAI strict structured outputs (Codex). Zod strips
+ *   unknown keys anyway, so this does not change what is accepted.
+ */
+export function toPortableJsonSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  const { $schema: _ignored, ...rest } = schema;
+  return closeObjects(rest) as Record<string, unknown>;
+}
+
+const NESTED_SCHEMA_MAPS = ['properties', '$defs', 'definitions', 'patternProperties'] as const;
+const NESTED_SCHEMA_LISTS = ['anyOf', 'oneOf', 'allOf', 'prefixItems'] as const;
+const NESTED_SCHEMAS = ['items', 'not', 'additionalProperties', 'if', 'then', 'else'] as const;
+
+function closeObjects(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(closeObjects);
+  if (typeof node !== 'object' || node === null) return node;
+  const result: Record<string, unknown> = { ...(node as Record<string, unknown>) };
+
+  for (const key of NESTED_SCHEMA_MAPS) {
+    const map = result[key];
+    if (typeof map === 'object' && map !== null && !Array.isArray(map)) {
+      result[key] = Object.fromEntries(
+        Object.entries(map as Record<string, unknown>).map(([k, v]) => [k, closeObjects(v)]),
+      );
+    }
+  }
+  for (const key of NESTED_SCHEMA_LISTS) {
+    if (Array.isArray(result[key])) result[key] = (result[key] as unknown[]).map(closeObjects);
+  }
+  for (const key of NESTED_SCHEMAS) {
+    if (typeof result[key] === 'object' && result[key] !== null) {
+      result[key] = closeObjects(result[key]);
+    }
+  }
+
+  const isObjectSchema = result['type'] === 'object' || 'properties' in result;
+  if (isObjectSchema && !('additionalProperties' in result)) result['additionalProperties'] = false;
+  return result;
 }
 
 type Outcome<T> =

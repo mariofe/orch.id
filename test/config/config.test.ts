@@ -15,6 +15,19 @@ describe('parseConfig', () => {
     expect(config.providers['claude-code'].executable).toBeUndefined();
   });
 
+  it('defaults provider-specific options safely', () => {
+    const config = parseConfig({});
+    expect(config.providers['claude-code'].allowedTools).toEqual([]);
+    expect(config.providers.codex.skipGitRepoCheck).toBe(false);
+    expect(config.providers.codex.model).toBeUndefined();
+  });
+
+  it('rejects options that belong to another provider', () => {
+    expect(() => parseConfig({ providers: { codex: { allowedTools: ['Edit'] } } })).toThrow(
+      ConfigError,
+    );
+  });
+
   it('rejects unknown keys', () => {
     expect(() => parseConfig({ unexpected: true })).toThrow(ConfigError);
   });

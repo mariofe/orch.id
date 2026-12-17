@@ -1,10 +1,242 @@
+import { z } from 'zod';
+
+import type { AgentErrorCode } from '../core/agent/errors.js';
+import type { AgentExecutionMode } from '../core/agent/request.js';
+import { HarnessError } from '../core/errors.js';
+
 /**
- * Workflows describe *what* to do (e.g. plan → implement → review) as data
- * plus small step functions; the orchestrator decides *how* to execute them.
- * Provisional shape — refine with the first concrete workflow.
+ * Workflow definitions: *what* to run. Pure data plus small deterministic
+ * functions written by developers. The engine (`src/orchestration/`) decides
+ * *how* to run them.
+ *
+ * Control flow never comes from an LLM: transition targets are fixed when the
+ * workflow is defined, and rules are boolean predicates over *validated*
+ * outputs. Agent permissions (`mode`) are fixed per step, too.
  */
-export interface WorkflowDefinition {
-  /** Stable identifier, persisted in run records. */
+
+/** Transition target that ends the workflow. Cannot collide with a step id. */
+export const END = '$end';
+
+export type WorkflowErrorCode =
+  /** The workflow definition is inconsistent (checked by `defineWorkflow`). */
+  | 'INVALID_DEFINITION'
+  /** The run input does not match the workflow's input schema. */
+  | 'INVALID_INPUT'
+  /** Run options don't fit the workflow (unknown agent, missing capability, …). */
+  | 'CONFIGURATION_ERROR'
+  /** A step needs a permission the run did not grant (e.g. write mode). */
+  | 'PERMISSION_DENIED'
+  /** A validation step reported issues. */
+  | 'VALIDATION_FAILED'
+  /** A human (or the default deny-all handler) rejected an approval gate. */
+  | 'APPROVAL_REJECTED'
+  /** A tool step's return value did not match its output schema. */
+  | 'INVALID_STEP_OUTPUT'
+  /** A tool or validation function threw. */
+  | 'TOOL_FAILED'
+  /** Developer-supplied step code (prompt builder, rule, result) threw. */
+  | 'STEP_ERROR'
+  /** A transition rule did not return a boolean. */
+  | 'INVALID_TRANSITION'
+  /** The workflow or a step exceeded its execution budget (loop guard). */
+  | 'STEP_LIMIT_EXCEEDED'
+  /** The final result did not match the workflow's output schema. */
+  | 'INVALID_WORKFLOW_OUTPUT';
+
+export type StepFailureCode = WorkflowErrorCode | AgentErrorCode;
+
+/** Why a step attempt failed. Serialisable; stored in the run state. */
+export interface StepFailure {
+  readonly code: StepFailureCode;
+  readonly message: string;
+  /** Default retry policy retries only retryable failures (plus invalid agent output). */
+  readonly retryable: boolean;
+  readonly details?: Record<string, unknown> | undefined;
+}
+
+export class WorkflowError extends HarnessError {
+  declare readonly code: WorkflowErrorCode;
+  readonly details: Record<string, unknown> | undefined;
+
+  constructor(
+    code: WorkflowErrorCode,
+    message: string,
+    options: ErrorOptions & { details?: Record<string, unknown> } = {},
+  ) {
+    super(code, message, options.cause === undefined ? undefined : { cause: options.cause });
+    this.details = options.details;
+  }
+}
+
+/**
+ * Thrown by tool or validation code to fail a step with a specific code and
+ * retry behaviour. Any other exception becomes a non-retryable `TOOL_FAILED`.
+ */
+export class StepError extends Error {
+  readonly failure: StepFailure;
+
+  constructor(
+    message: string,
+    options: {
+      code?: StepFailureCode;
+      retryable?: boolean;
+      details?: Record<string, unknown>;
+    } = {},
+  ) {
+    super(message);
+    this.name = 'StepError';
+    this.failure = {
+      code: options.code ?? 'TOOL_FAILED',
+      message,
+      retryable: options.retryable ?? false,
+      ...(options.details && { details: options.details }),
+    };
+  }
+}
+
+/** Anything that identifies a step and its output type. */
+export interface StepRef<TOut> {
   readonly id: string;
-  readonly description: string;
+  readonly outputSchema: z.ZodType<TOut>;
+}
+
+/** Read-only view of a run, given to step functions and rules. */
+export interface WorkflowContext<TInput> {
+  readonly runId: string;
+  readonly workflowId: string;
+  readonly input: TInput;
+  /** Latest successful (validated) output of a step, if it has run. */
+  output<T>(step: StepRef<T>): T | undefined;
+  /** Like `output`, but throws if the step has not produced output yet. */
+  require<T>(step: StepRef<T>): T;
+  /** How many times a step has been entered in this run. */
+  visits(step: StepRef<unknown> | string): number;
+  /** Set when this step was entered through another step's `onFailure`. */
+  readonly failure: { readonly stepId: string; readonly failure: StepFailure } | undefined;
+}
+
+export interface StepContext<TInput> extends WorkflowContext<TInput> {
+  /** 1-based attempt number within the current visit. */
+  readonly attempt: number;
+  /** Aborted on workflow cancellation or step timeout. */
+  readonly signal: AbortSignal;
+}
+
+export interface RetryPolicy {
+  /** Total attempts per visit, including the first. 1–10. */
+  readonly maxAttempts: number;
+  /** Fixed delay between attempts. */
+  readonly delayMs?: number;
+  /**
+   * Which failures to retry. Default: `failure.retryable`, plus invalid agent
+   * output (`INVALID_OUTPUT`, `INVALID_RESPONSE`). Never called for cancellation.
+   */
+  retryOn?(failure: StepFailure): boolean;
+}
+
+export interface TransitionRule<TInput, TOut> {
+  /** Fixed target: a step id or `END`. Validated by `defineWorkflow`. */
+  readonly to: string;
+  /** Human-readable label, recorded with the transition. */
+  readonly label?: string;
+  /** Deterministic predicate over the step's validated output. */
+  when(output: TOut, context: WorkflowContext<TInput>): boolean;
+}
+
+interface StepBase<TInput, TOut> extends StepRef<TOut> {
+  readonly description?: string;
+  /** Per-attempt timeout. */
+  readonly timeoutMs?: number;
+  readonly retry?: RetryPolicy;
+  /** Max times this step may be entered in one run (loop guard). */
+  readonly maxVisits?: number;
+  /**
+   * Where to go after success: a fixed target, or rules evaluated in order
+   * (first match wins). Without a match: the next step in definition order,
+   * or `END` after the last step.
+   */
+  readonly next?: string | readonly TransitionRule<TInput, TOut>[];
+  /** Go here after a failure (once retries are exhausted) instead of failing the run. */
+  readonly onFailure?: string;
+}
+
+export interface AgentStep<TInput, TOut> extends StepBase<TInput, TOut> {
+  readonly kind: 'agent';
+  /** Provider id; falls back to the workflow's, then the engine's default agent. */
+  readonly agent?: string;
+  readonly model?: string;
+  /** Fixed permission level. The run must allow writes for `write` steps. */
+  readonly mode: AgentExecutionMode;
+  /** True when `outputSchema` is sent to the agent as a structured-output contract. */
+  readonly structured: boolean;
+  /** Continue the agent session of an earlier agent step (same provider). */
+  readonly sessionFrom?: string;
+  prompt(context: StepContext<TInput>): string;
+}
+
+export interface ToolStep<TInput, TOut> extends StepBase<TInput, TOut> {
+  readonly kind: 'tool';
+  run(context: StepContext<TInput>): TOut | Promise<TOut>;
+}
+
+/** What a validation function returns. Validated at runtime. */
+export const ValidationResultSchema = z.object({
+  passed: z.boolean(),
+  issues: z.array(z.string()).optional(),
+});
+export type ValidationResult = z.input<typeof ValidationResultSchema>;
+
+/** Output of a validation step. */
+export const ValidationReportSchema = z.object({
+  passed: z.boolean(),
+  issues: z.array(z.string()),
+});
+export type ValidationReport = z.output<typeof ValidationReportSchema>;
+
+export interface ValidationStep<TInput> extends StepBase<TInput, ValidationReport> {
+  readonly kind: 'validation';
+  validate(context: StepContext<TInput>): ValidationResult | Promise<ValidationResult>;
+}
+
+export interface ApprovalContent {
+  readonly title: string;
+  readonly summary: string;
+  readonly details?: Record<string, unknown>;
+}
+
+/** Decision returned by an approval handler. Validated at runtime; anything else is a rejection. */
+export const ApprovalDecisionSchema = z.object({
+  approved: z.boolean(),
+  approver: z.string().min(1).optional(),
+  comment: z.string().optional(),
+});
+export type ApprovalDecision = z.output<typeof ApprovalDecisionSchema>;
+
+export interface ApprovalStep<TInput> extends StepBase<TInput, ApprovalDecision> {
+  readonly kind: 'approval';
+  request(context: StepContext<TInput>): ApprovalContent;
+}
+
+export type WorkflowStep<TInput> =
+  | AgentStep<TInput, unknown>
+  | ToolStep<TInput, unknown>
+  | ValidationStep<TInput>
+  | ApprovalStep<TInput>;
+
+export type StepKind = WorkflowStep<unknown>['kind'];
+
+export interface WorkflowDefinition<TInput, TOutput> {
+  readonly id: string;
+  readonly description?: string;
+  readonly inputSchema: z.ZodType<TInput>;
+  readonly outputSchema: z.ZodType<TOutput>;
+  readonly steps: readonly WorkflowStep<TInput>[];
+  /** First step. Default: the first in `steps`. */
+  readonly start: string;
+  /** Default provider id for agent steps that don't name one. */
+  readonly defaultAgent?: string;
+  /** Upper bound on step executions (visits) per run; guarantees termination. */
+  readonly maxStepExecutions: number;
+  /** Builds the workflow's output from step outputs; validated by `outputSchema`. */
+  result(context: WorkflowContext<TInput>): unknown;
 }

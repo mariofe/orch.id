@@ -13,6 +13,10 @@ export interface ProcessRequest {
   readonly input?: string;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
+  /** Called for each stdout line as it arrives (without the newline). */
+  readonly onStdoutLine?: (line: string) => void;
+  /** Called for each stderr line as it arrives (without the newline). */
+  readonly onStderrLine?: (line: string) => void;
 }
 
 export interface ProcessResult {

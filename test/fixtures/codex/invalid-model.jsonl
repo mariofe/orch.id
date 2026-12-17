@@ -1,0 +1,5 @@
+{"type":"thread.started","thread_id":"22222222-2222-4222-8222-222222222222"}
+{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Model metadata for `not-a-model-xyz` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."}}
+{"type":"turn.started"}
+{"type":"error","message":"The 'not-a-model-xyz' model is not supported when using Codex with a ChatGPT account."}
+{"type":"turn.failed","error":{"message":"The 'not-a-model-xyz' model is not supported when using Codex with a ChatGPT account."}}

@@ -1,0 +1,1 @@
+{"type":"result","subtype":"success","is_error":true,"result":"There's an issue with the selected model (not-a-model-xyz). It may not exist or you may not have access to it. Run --model to pick a different model.","session_id":"11111111-1111-4111-8111-111111111111","api_error_status":404,"terminal_reason":"api_error"}

@@ -1,0 +1,6 @@
+{"type":"thread.started","thread_id":"22222222-2222-4222-8222-222222222222"}
+{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":10}}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"last message without phase"}}
+{"type":"item.started","item":{"id":"item_1","type":"file_change","changes":[{"path":"a.ts","kind":"update"}],"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"file_change","changes":[{"path":"a.ts","kind":"update"}],"status":"completed"}}
+{"type":"turn.completed","usage":{"input_tokens":50,"output_tokens":5}}

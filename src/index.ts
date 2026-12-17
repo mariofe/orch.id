@@ -3,6 +3,7 @@
 export * from './core/agent/index.js';
 export * from './core/errors.js';
 export * from './core/logger.js';
+export * from './core/redact.js';
 export * from './config/config.js';
 export * from './container.js';
 export type * from './context/context-provider.js';
@@ -11,9 +12,14 @@ export {
   ExecaProcessRunner,
   ProcessSpawnError,
 } from './infrastructure/process/execa-process-runner.js';
-export type * from './orchestration/orchestrator.js';
-export type * from './persistence/run-store.js';
-export { ClaudeCodeProvider } from './providers/claude-code/claude-code-provider.js';
-export { CodexProvider } from './providers/codex/codex-provider.js';
+export * from './orchestration/approvals.js';
+export type * from './orchestration/events.js';
+export * from './orchestration/orchestrator.js';
+export * from './orchestration/state-machine.js';
+export * from './persistence/run-store.js';
+export * from './providers/claude-code/claude-code-provider.js';
+export * from './providers/codex/codex-provider.js';
 export * from './providers/mock/mock-provider.js';
-export type * from './workflows/workflow.js';
+export * from './workflows/define.js';
+export * from './workflows/steps.js';
+export * from './workflows/workflow.js';

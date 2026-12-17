@@ -7,14 +7,35 @@ import { ConfigError } from '../core/errors.js';
 
 export const DEFAULT_CONFIG_FILE = 'harness.config.json';
 
-const ProviderConfigSchema = z.strictObject({
+const providerBase = {
   /** Executable to invoke; defaults to the provider's standard binary on PATH. */
   executable: z.string().min(1).optional(),
+  /** Default per-run timeout. */
   timeoutMs: z
     .number()
     .int()
     .positive()
     .default(10 * 60_000),
+  /** Model used when a request names none; the CLI's own default otherwise. */
+  model: z.string().min(1).optional(),
+};
+
+const ClaudeCodeConfigSchema = z.strictObject({
+  ...providerBase,
+  /**
+   * Extra Claude Code permission rules granted in `write` mode only, e.g.
+   * `"Bash(npm test)"`. Never applied to read-only runs.
+   */
+  allowedTools: z.array(z.string().min(1)).default([]),
+});
+
+const CodexConfigSchema = z.strictObject({
+  ...providerBase,
+  /**
+   * Pass `--skip-git-repo-check`, letting Codex run outside a Git repository
+   * or trusted directory. Off by default: the check is a safety net.
+   */
+  skipGitRepoCheck: z.boolean().default(false),
 });
 
 export const HarnessConfigSchema = z.strictObject({
@@ -24,14 +45,16 @@ export const HarnessConfigSchema = z.strictObject({
   logLevel: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
   providers: z
     .strictObject({
-      'claude-code': ProviderConfigSchema.prefault({}),
-      codex: ProviderConfigSchema.prefault({}),
+      'claude-code': ClaudeCodeConfigSchema.prefault({}),
+      codex: CodexConfigSchema.prefault({}),
     })
     .prefault({}),
 });
 
 export type HarnessConfig = z.output<typeof HarnessConfigSchema>;
 export type HarnessConfigInput = z.input<typeof HarnessConfigSchema>;
+export type ClaudeCodeConfig = z.output<typeof ClaudeCodeConfigSchema>;
+export type CodexConfig = z.output<typeof CodexConfigSchema>;
 
 export function parseConfig(input: unknown, source = 'configuration'): HarnessConfig {
   const parsed = HarnessConfigSchema.safeParse(input);

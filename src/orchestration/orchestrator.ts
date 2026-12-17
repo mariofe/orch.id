@@ -1,17 +1,865 @@
-import type { ContextProvider } from '../context/context-provider.js';
-import type { Logger } from '../core/logger.js';
-import type { RunStore } from '../persistence/run-store.js';
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+
+import { linkAbort, sleep } from '../core/agent/abort.js';
+import { AgentExecutionError } from '../core/agent/errors.js';
+import { executeAgent } from '../core/agent/execute.js';
+import type { AgentProvider } from '../core/agent/provider.js';
 import type { AgentRegistry } from '../core/agent/registry.js';
+import type { AgentResponse } from '../core/agent/response.js';
+import type { Logger } from '../core/logger.js';
+import {
+  InMemoryWorkflowRunStore,
+  type StepAttemptRecord,
+  type TransitionRecord,
+  type WorkflowRunFailure,
+  type WorkflowRunState,
+  type WorkflowRunStore,
+} from '../persistence/run-store.js';
+import {
+  ApprovalDecisionSchema,
+  END,
+  StepError,
+  ValidationResultSchema,
+  WorkflowError,
+  type AgentStep,
+  type ApprovalStep,
+  type StepContext,
+  type StepFailure,
+  type StepRef,
+  type ToolStep,
+  type ValidationStep,
+  type WorkflowContext,
+  type WorkflowDefinition,
+  type WorkflowStep,
+} from '../workflows/workflow.js';
+import { denyAllApprovals, type ApprovalHandler } from './approvals.js';
+import type { WorkflowEventListener, WorkflowEventPayload } from './events.js';
+import { assertRunTransition, isTerminal, type WorkflowRunStatus } from './state-machine.js';
+
+export interface WorkflowEngineOptions {
+  readonly agents: AgentRegistry;
+  /** Default: a new `InMemoryWorkflowRunStore`. */
+  readonly store?: WorkflowRunStore;
+  /** Default: `denyAllApprovals` (fail closed). */
+  readonly approvals?: ApprovalHandler;
+  /** Provider id for agent steps when neither step, override nor workflow names one. */
+  readonly defaultAgent?: string;
+  readonly now?: () => Date;
+  readonly generateRunId?: () => string;
+  readonly logger?: Logger;
+}
+
+export interface WorkflowRunOptions {
+  /** Absolute directory agent steps work in. Required if the workflow has agent steps. */
+  readonly workingDirectory?: string;
+  readonly signal?: AbortSignal;
+  readonly onEvent?: WorkflowEventListener;
+  /** Provider id per agent step id, overriding the definition. Never changes `mode`. */
+  readonly agentOverrides?: Readonly<Record<string, string>>;
+  /** Must be true to run workflows containing `write` agent steps. Default false. */
+  readonly allowWrite?: boolean;
+  readonly runId?: string;
+}
+
+interface RunResultBase {
+  readonly runId: string;
+  readonly state: WorkflowRunState;
+}
+
+export type WorkflowRunResult<TOutput> =
+  | (RunResultBase & { readonly status: 'succeeded'; readonly output: TOutput })
+  | (RunResultBase & { readonly status: 'failed'; readonly error: WorkflowRunFailure })
+  | (RunResultBase & { readonly status: 'canceled' });
 
 /**
- * Orchestration executes workflows: it resolves providers, gathers context,
- * invokes agents step by step and records progress. It depends only on ports,
- * all passed in explicitly. Not implemented yet.
+ * Executes workflow definitions deterministically.
+ *
+ * Guarantees:
+ * - the run follows the `state-machine.ts` lifecycle and ends in exactly one of
+ *   `succeeded`, `failed`, `canceled`;
+ * - every next step is chosen by code from the definition (fixed targets,
+ *   boolean rules over validated outputs). Nothing an agent returns can name
+ *   a step, change permissions or approve a gate;
+ * - termination: retries are bounded per step, visits per step can be bounded,
+ *   and the total number of step executions is always bounded;
+ * - problems with the definition or run options are rejected before the run
+ *   starts (`WorkflowError`); everything after that is reported in the result.
  */
-export interface OrchestratorDependencies {
-  readonly agents: AgentRegistry;
-  readonly contextProviders: readonly ContextProvider[];
-  readonly runStore: RunStore;
-  readonly logger: Logger;
+export class WorkflowEngine {
+  readonly #active = new Map<string, AbortController>();
+
+  constructor(private readonly options: WorkflowEngineOptions) {}
+
+  async run<TInput, TOutput>(
+    workflow: WorkflowDefinition<TInput, TOutput>,
+    input: unknown,
+    options: WorkflowRunOptions = {},
+  ): Promise<WorkflowRunResult<TOutput>> {
+    const parsed = workflow.inputSchema.safeParse(input);
+    if (!parsed.success) {
+      throw new WorkflowError('INVALID_INPUT', `Invalid input for workflow "${workflow.id}"`, {
+        details: { issues: parsed.error.issues },
+      });
+    }
+    const providers = this.#preflight(workflow, options);
+
+    const runId = options.runId ?? (this.options.generateRunId ?? randomUUID)();
+    if (this.#active.has(runId)) {
+      throw new WorkflowError('CONFIGURATION_ERROR', `Run "${runId}" is already active`);
+    }
+    const controller = new AbortController();
+    const onAbort = () => {
+      controller.abort(options.signal?.reason);
+    };
+    if (options.signal?.aborted) onAbort();
+    else options.signal?.addEventListener('abort', onAbort, { once: true });
+    this.#active.set(runId, controller);
+
+    const run = new WorkflowRun(workflow, parsed.data, runId, providers, controller.signal, {
+      store: this.options.store ?? (this.#defaultStore ??= new InMemoryWorkflowRunStore()),
+      approvals: this.options.approvals ?? denyAllApprovals,
+      now: this.options.now ?? (() => new Date()),
+      ...(this.options.logger && { logger: this.options.logger }),
+      ...(options.onEvent && { onEvent: options.onEvent }),
+      ...(options.workingDirectory !== undefined && {
+        workingDirectory: options.workingDirectory,
+      }),
+    });
+    try {
+      return await run.execute();
+    } finally {
+      options.signal?.removeEventListener('abort', onAbort);
+      this.#active.delete(runId);
+    }
+  }
+
+  /** Cancels an active run. Returns false if no such run is active. */
+  cancel(runId: string, reason?: unknown): boolean {
+    const controller = this.#active.get(runId);
+    if (!controller) return false;
+    controller.abort(reason);
+    return true;
+  }
+
+  /** Ids of runs currently executing. */
+  activeRuns(): readonly string[] {
+    return [...this.#active.keys()];
+  }
+
+  /** The store used when none was injected (exposed for inspection). */
+  get store(): WorkflowRunStore {
+    return this.options.store ?? (this.#defaultStore ??= new InMemoryWorkflowRunStore());
+  }
+
+  #defaultStore: WorkflowRunStore | undefined;
+
+  /** Resolves and checks every agent step's provider before anything runs. */
+  #preflight(
+    workflow: WorkflowDefinition<unknown, unknown>,
+    options: WorkflowRunOptions,
+  ): ReadonlyMap<string, AgentProvider> {
+    const agentSteps = workflow.steps.filter(
+      (s): s is AgentStep<unknown, unknown> => s.kind === 'agent',
+    );
+    const overrides = options.agentOverrides ?? {};
+    for (const stepId of Object.keys(overrides)) {
+      if (!agentSteps.some((s) => s.id === stepId)) {
+        throw new WorkflowError(
+          'CONFIGURATION_ERROR',
+          `agentOverrides names "${stepId}", which is not an agent step`,
+        );
+      }
+    }
+    if (agentSteps.length > 0) {
+      const dir = options.workingDirectory;
+      if (dir === undefined || !path.isAbsolute(dir)) {
+        throw new WorkflowError(
+          'CONFIGURATION_ERROR',
+          'workingDirectory (absolute path) is required for workflows with agent steps',
+        );
+      }
+    }
+
+    const providers = new Map<string, AgentProvider>();
+    for (const step of agentSteps) {
+      const id =
+        overrides[step.id] ?? step.agent ?? workflow.defaultAgent ?? this.options.defaultAgent;
+      if (id === undefined) {
+        throw new WorkflowError('CONFIGURATION_ERROR', `No agent configured for step "${step.id}"`);
+      }
+      const provider = this.options.agents.find(id);
+      if (!provider) {
+        throw new WorkflowError(
+          'CONFIGURATION_ERROR',
+          `Step "${step.id}" uses unknown agent "${id}" (registered: ${this.options.agents.ids().join(', ') || 'none'})`,
+        );
+      }
+      const caps = provider.capabilities;
+      const missing = (what: string) =>
+        new WorkflowError(
+          'CONFIGURATION_ERROR',
+          `Step "${step.id}": agent "${id}" does not support ${what}`,
+        );
+      if (step.mode === 'write') {
+        if (options.allowWrite !== true) {
+          throw new WorkflowError(
+            'PERMISSION_DENIED',
+            `Step "${step.id}" needs write access; pass allowWrite: true to permit it`,
+          );
+        }
+        if (!caps.writeMode) throw missing('write mode');
+      }
+      if (step.structured && !caps.structuredOutput) throw missing('structured output');
+      if (step.model !== undefined && !caps.modelSelection) throw missing('model selection');
+      if (step.sessionFrom !== undefined) {
+        if (!caps.sessionResume) throw missing('session resume');
+        const source = providers.get(step.sessionFrom);
+        if (source && source.id !== provider.id) {
+          throw new WorkflowError(
+            'CONFIGURATION_ERROR',
+            `Step "${step.id}" continues the session of "${step.sessionFrom}", which uses a different agent`,
+          );
+        }
+      }
+      providers.set(step.id, provider);
+    }
+    return providers;
+  }
+}
+
+interface RunDependencies {
+  readonly store: WorkflowRunStore;
+  readonly approvals: ApprovalHandler;
   readonly now: () => Date;
+  readonly logger?: Logger;
+  readonly onEvent?: WorkflowEventListener;
+  readonly workingDirectory?: string;
+}
+
+type AttemptResult =
+  | { readonly kind: 'succeeded'; readonly output: unknown }
+  | { readonly kind: 'failed'; readonly failure: StepFailure }
+  | { readonly kind: 'canceled' };
+
+type StepOutcome = AttemptResult;
+
+const DEFAULT_RETRY_ON = (failure: StepFailure): boolean =>
+  failure.retryable || failure.code === 'INVALID_OUTPUT' || failure.code === 'INVALID_RESPONSE';
+
+/** One execution of a workflow. Owns the mutable run state. */
+class WorkflowRun<TInput, TOutput> {
+  #status: WorkflowRunStatus = 'pending';
+  #currentStepId: string | undefined;
+  #output: unknown;
+  #error: WorkflowRunFailure | undefined;
+  #finishedAt: string | undefined;
+  #stepExecutions = 0;
+  readonly #outputs: Record<string, unknown> = {};
+  readonly #visits: Record<string, number> = {};
+  readonly #sessions: Record<string, { providerId: string; sessionId: string }> = {};
+  readonly #attempts: StepAttemptRecord[] = [];
+  readonly #transitions: TransitionRecord[] = [];
+  readonly #createdAt: string;
+  #updatedAt: string;
+  readonly #steps: ReadonlyMap<string, WorkflowStep<TInput>>;
+
+  constructor(
+    private readonly workflow: WorkflowDefinition<TInput, TOutput>,
+    private readonly input: TInput,
+    private readonly runId: string,
+    private readonly providers: ReadonlyMap<string, AgentProvider>,
+    private readonly signal: AbortSignal,
+    private readonly deps: RunDependencies,
+  ) {
+    this.#createdAt = this.#timestamp();
+    this.#updatedAt = this.#createdAt;
+    this.#steps = new Map(workflow.steps.map((s) => [s.id, s]));
+  }
+
+  async execute(): Promise<WorkflowRunResult<TOutput>> {
+    await this.#save();
+    try {
+      if (this.#canceled()) return await this.#finishCanceled();
+      await this.#setStatus('running');
+      return await this.#loop();
+    } catch (error) {
+      // Defensive: an engine bug or store failure. Record it if we still can.
+      if (isTerminal(this.#status)) throw error;
+      this.deps.logger?.error('Workflow engine error', { runId: this.runId, error: String(error) });
+      return this.#finishFailed({
+        code: 'STEP_ERROR',
+        message: `Internal engine error: ${error instanceof Error ? error.message : String(error)}`,
+      });
+    }
+  }
+
+  async #loop(): Promise<WorkflowRunResult<TOutput>> {
+    let stepId = this.workflow.start;
+    let arrivedVia: WorkflowContext<TInput>['failure'];
+
+    for (;;) {
+      if (this.#canceled()) return this.#finishCanceled();
+      const step = this.#step(stepId);
+
+      if (this.#stepExecutions >= this.workflow.maxStepExecutions) {
+        return this.#finishFailed({
+          code: 'STEP_LIMIT_EXCEEDED',
+          message: `Workflow exceeded maxStepExecutions (${this.workflow.maxStepExecutions})`,
+          stepId,
+        });
+      }
+      const visit = (this.#visits[stepId] ?? 0) + 1;
+      if (step.maxVisits !== undefined && visit > step.maxVisits) {
+        return this.#finishFailed({
+          code: 'STEP_LIMIT_EXCEEDED',
+          message: `Step "${stepId}" exceeded maxVisits (${step.maxVisits})`,
+          stepId,
+        });
+      }
+      this.#visits[stepId] = visit;
+      this.#stepExecutions += 1;
+      this.#currentStepId = stepId;
+      await this.#save();
+
+      const outcome = await this.#executeStep(step, visit, arrivedVia);
+      if (outcome.kind === 'canceled') return this.#finishCanceled();
+
+      let next: { to: string; reason: TransitionRecord['reason']; label?: string };
+      if (outcome.kind === 'succeeded') {
+        this.#outputs[stepId] = outcome.output;
+        arrivedVia = undefined;
+        const resolved = this.#resolveNext(step, outcome.output);
+        if ('failure' in resolved) return this.#finishFailed({ ...resolved.failure, stepId });
+        next = resolved;
+      } else if (step.onFailure !== undefined) {
+        arrivedVia = { stepId, failure: outcome.failure };
+        next = { to: step.onFailure, reason: 'on-failure' };
+      } else {
+        return this.#finishFailed({ ...outcome.failure, stepId });
+      }
+
+      this.#transitions.push({ from: stepId, ...next, at: this.#timestamp() });
+      this.#emit({ type: 'transition', from: stepId, ...next });
+      if (next.to === END) return this.#finishWithResult();
+      stepId = next.to;
+    }
+  }
+
+  #step(id: string): WorkflowStep<TInput> {
+    const step = this.#steps.get(id);
+    // Targets are validated by defineWorkflow, so this indicates a bypassed definition.
+    if (!step) throw new WorkflowError('INVALID_DEFINITION', `Unknown step "${id}"`);
+    return step;
+  }
+
+  /** Picks the next step after a success. Only definition-time targets are possible. */
+  #resolveNext(
+    step: WorkflowStep<TInput>,
+    output: unknown,
+  ): { to: string; reason: TransitionRecord['reason']; label?: string } | { failure: StepFailure } {
+    if (typeof step.next === 'string') return { to: step.next, reason: 'next' };
+    const context = this.#context(undefined);
+    for (const [index, rule] of (step.next ?? []).entries()) {
+      let matched: unknown;
+      try {
+        matched = rule.when(output, context);
+      } catch (error) {
+        return {
+          failure: {
+            code: 'STEP_ERROR',
+            message: `Transition rule #${index} of "${step.id}" threw: ${errorMessage(error)}`,
+            retryable: false,
+          },
+        };
+      }
+      if (typeof matched !== 'boolean') {
+        return {
+          failure: {
+            code: 'INVALID_TRANSITION',
+            message: `Transition rule #${index} of "${step.id}" returned ${typeof matched}, expected boolean`,
+            retryable: false,
+          },
+        };
+      }
+      if (matched) {
+        return {
+          to: rule.to,
+          reason: 'rule',
+          ...(rule.label !== undefined && { label: rule.label }),
+        };
+      }
+    }
+    const index = this.workflow.steps.findIndex((s) => s.id === step.id);
+    return { to: this.workflow.steps[index + 1]?.id ?? END, reason: 'default' };
+  }
+
+  /** Runs all attempts of one visit, applying the retry policy. */
+  async #executeStep(
+    step: WorkflowStep<TInput>,
+    visit: number,
+    arrivedVia: WorkflowContext<TInput>['failure'],
+  ): Promise<StepOutcome> {
+    const maxAttempts = step.retry?.maxAttempts ?? 1;
+    const retryOn = step.retry?.retryOn?.bind(step.retry) ?? DEFAULT_RETRY_ON;
+
+    for (let attempt = 1; ; attempt += 1) {
+      if (this.#canceled()) return { kind: 'canceled' };
+      this.#emit({ type: 'step-started', stepId: step.id, kind: step.kind, visit, attempt });
+      const startedAt = this.#timestamp();
+
+      const timeout = linkAbort(this.signal, step.timeoutMs);
+      const context: StepContext<TInput> = {
+        ...this.#context(arrivedVia),
+        attempt,
+        signal: timeout.signal,
+      };
+      let result: AttemptResult;
+      let agentInfo: StepAttemptRecord['agent'];
+      try {
+        const executed = await this.#attempt(step, context);
+        result = executed.result;
+        agentInfo = executed.agent;
+      } finally {
+        timeout.dispose();
+      }
+      if (result.kind === 'failed' && this.#canceled()) result = { kind: 'canceled' };
+
+      this.#attempts.push({
+        stepId: step.id,
+        kind: step.kind,
+        visit,
+        attempt,
+        status: result.kind,
+        startedAt,
+        finishedAt: this.#timestamp(),
+        ...(result.kind === 'failed' && { failure: result.failure }),
+        ...(agentInfo && { agent: agentInfo }),
+      });
+
+      if (result.kind === 'canceled') return result;
+      if (result.kind === 'succeeded') {
+        this.#emit({ type: 'step-succeeded', stepId: step.id, attempt, output: result.output });
+        return result;
+      }
+
+      const willRetry = attempt < maxAttempts && safeRetryOn(retryOn, result.failure);
+      this.#emit({
+        type: 'step-failed',
+        stepId: step.id,
+        attempt,
+        failure: result.failure,
+        willRetry,
+      });
+      if (!willRetry) return result;
+
+      const delayMs = step.retry?.delayMs ?? 0;
+      this.#emit({ type: 'step-retrying', stepId: step.id, nextAttempt: attempt + 1, delayMs });
+      if (delayMs > 0) {
+        try {
+          await sleep(delayMs, this.signal);
+        } catch {
+          return { kind: 'canceled' };
+        }
+      }
+      await this.#save();
+    }
+  }
+
+  async #attempt(
+    step: WorkflowStep<TInput>,
+    context: StepContext<TInput>,
+  ): Promise<{ result: AttemptResult; agent?: StepAttemptRecord['agent'] }> {
+    switch (step.kind) {
+      case 'agent':
+        return this.#agentAttempt(step, context);
+      case 'tool':
+        return { result: await this.#toolAttempt(step, context) };
+      case 'validation':
+        return { result: await this.#validationAttempt(step, context) };
+      case 'approval':
+        return { result: await this.#approvalAttempt(step, context) };
+    }
+  }
+
+  async #agentAttempt(
+    step: AgentStep<TInput, unknown>,
+    context: StepContext<TInput>,
+  ): Promise<{ result: AttemptResult; agent?: StepAttemptRecord['agent'] }> {
+    const provider = this.providers.get(step.id);
+    const workingDirectory = this.deps.workingDirectory;
+    if (!provider || workingDirectory === undefined) {
+      throw new WorkflowError('CONFIGURATION_ERROR', `Agent step "${step.id}" was not prepared`);
+    }
+
+    let prompt: string;
+    try {
+      prompt = step.prompt(context);
+    } catch (error) {
+      return { result: stepError(`Prompt builder of "${step.id}" threw`, error) };
+    }
+
+    const session = step.sessionFrom === undefined ? undefined : this.#sessions[step.sessionFrom];
+    let response: AgentResponse;
+    try {
+      response = await executeAgent(
+        provider,
+        {
+          prompt,
+          workingDirectory,
+          mode: step.mode,
+          signal: context.signal,
+          ...(step.model !== undefined && { model: step.model }),
+          ...(session?.providerId === provider.id && { sessionId: session.sessionId }),
+          ...(step.structured && { outputSchema: step.outputSchema }),
+        },
+        {
+          onEvent: (event) => {
+            this.#emit({ type: 'agent-event', stepId: step.id, attempt: context.attempt, event });
+          },
+          ...(this.deps.logger && { logger: this.deps.logger }),
+        },
+      );
+    } catch (error) {
+      // executeAgent rejects only for request problems (e.g. an empty prompt).
+      const failure = AgentExecutionError.from(error, 'INVALID_REQUEST').toInfo();
+      return { result: { kind: 'failed', failure: { ...failure, retryable: false } } };
+    }
+
+    if (response.sessionId !== undefined) {
+      this.#sessions[step.id] = { providerId: provider.id, sessionId: response.sessionId };
+    }
+    const agent: StepAttemptRecord['agent'] = {
+      providerId: provider.id,
+      mode: step.mode,
+      ...(response.sessionId !== undefined && { sessionId: response.sessionId }),
+      ...(response.usage && { usage: response.usage }),
+    };
+
+    if (response.status !== 'succeeded') {
+      if (this.#canceled()) return { result: { kind: 'canceled' }, agent };
+      return { result: { kind: 'failed', failure: response.error }, agent };
+    }
+    const raw = step.structured ? response.structuredOutput : response.output;
+    const parsed = step.outputSchema.safeParse(raw);
+    if (!parsed.success) {
+      return {
+        result: {
+          kind: 'failed',
+          failure: {
+            code: 'INVALID_OUTPUT',
+            message: `Output of agent step "${step.id}" does not match its contract`,
+            retryable: false,
+            details: { issues: parsed.error.issues },
+          },
+        },
+        agent,
+      };
+    }
+    return { result: { kind: 'succeeded', output: parsed.data }, agent };
+  }
+
+  async #toolAttempt(
+    step: ToolStep<TInput, unknown>,
+    context: StepContext<TInput>,
+  ): Promise<AttemptResult> {
+    const run = await runAbortable(() => step.run(context), context.signal);
+    if (run.kind === 'aborted') return this.#abortResult(step, context.signal);
+    if (run.kind === 'error') return toolFailure(step.id, run.error);
+    const parsed = step.outputSchema.safeParse(run.value);
+    if (!parsed.success) {
+      return {
+        kind: 'failed',
+        failure: {
+          code: 'INVALID_STEP_OUTPUT',
+          message: `Output of tool step "${step.id}" does not match its contract`,
+          retryable: false,
+          details: { issues: parsed.error.issues },
+        },
+      };
+    }
+    return { kind: 'succeeded', output: parsed.data };
+  }
+
+  async #validationAttempt(
+    step: ValidationStep<TInput>,
+    context: StepContext<TInput>,
+  ): Promise<AttemptResult> {
+    const run = await runAbortable(() => step.validate(context), context.signal);
+    if (run.kind === 'aborted') return this.#abortResult(step, context.signal);
+    if (run.kind === 'error') return toolFailure(step.id, run.error);
+    const parsed = ValidationResultSchema.safeParse(run.value);
+    if (!parsed.success) {
+      return {
+        kind: 'failed',
+        failure: {
+          code: 'INVALID_STEP_OUTPUT',
+          message: `Validation step "${step.id}" returned an invalid result`,
+          retryable: false,
+          details: { issues: parsed.error.issues },
+        },
+      };
+    }
+    const report = { passed: parsed.data.passed, issues: parsed.data.issues ?? [] };
+    if (!report.passed) {
+      return {
+        kind: 'failed',
+        failure: {
+          code: 'VALIDATION_FAILED',
+          message: `Validation "${step.id}" failed${report.issues.length > 0 ? `: ${report.issues.join('; ')}` : ''}`,
+          retryable: false,
+          details: { issues: report.issues },
+        },
+      };
+    }
+    return { kind: 'succeeded', output: report };
+  }
+
+  async #approvalAttempt(
+    step: ApprovalStep<TInput>,
+    context: StepContext<TInput>,
+  ): Promise<AttemptResult> {
+    let content;
+    try {
+      content = step.request(context);
+    } catch (error) {
+      return stepError(`Approval request builder of "${step.id}" threw`, error);
+    }
+
+    await this.#setStatus('awaiting-approval');
+    this.#emit({ type: 'approval-requested', stepId: step.id, request: content });
+    const run = await runAbortable(
+      () =>
+        this.deps.approvals(
+          { ...content, runId: this.runId, workflowId: this.workflow.id, stepId: step.id },
+          context.signal,
+        ),
+      context.signal,
+    );
+    if (this.#canceled()) return { kind: 'canceled' };
+    await this.#setStatus('running');
+
+    if (run.kind === 'aborted') return this.#abortResult(step, context.signal);
+    const decision = run.kind === 'value' ? ApprovalDecisionSchema.safeParse(run.value) : undefined;
+    if (!decision?.success || !decision.data.approved) {
+      const reason =
+        run.kind === 'error'
+          ? `approval handler failed: ${errorMessage(run.error)}`
+          : decision?.success
+            ? (decision.data.comment ?? 'rejected')
+            : 'invalid decision from approval handler';
+      return {
+        kind: 'failed',
+        failure: {
+          code: 'APPROVAL_REJECTED',
+          message: `Approval "${step.id}" was not granted: ${reason}`,
+          retryable: false,
+          ...(decision?.success && { details: { decision: decision.data } }),
+        },
+      };
+    }
+    return { kind: 'succeeded', output: decision.data };
+  }
+
+  #abortResult(step: WorkflowStep<TInput>, signal: AbortSignal): AttemptResult {
+    if (this.#canceled() || !signal.aborted) return { kind: 'canceled' };
+    return {
+      kind: 'failed',
+      failure: {
+        code: 'TIMEOUT',
+        message: `Step "${step.id}" timed out after ${step.timeoutMs ?? '?'} ms`,
+        retryable: true,
+      },
+    };
+  }
+
+  async #finishWithResult(): Promise<WorkflowRunResult<TOutput>> {
+    let raw: unknown;
+    try {
+      raw = this.workflow.result(this.#context(undefined));
+    } catch (error) {
+      return this.#finishFailed({
+        code: 'STEP_ERROR',
+        message: `Workflow result builder threw: ${errorMessage(error)}`,
+      });
+    }
+    const parsed = this.workflow.outputSchema.safeParse(raw);
+    if (!parsed.success) {
+      return this.#finishFailed({
+        code: 'INVALID_WORKFLOW_OUTPUT',
+        message: `Result of workflow "${this.workflow.id}" does not match its output schema`,
+        details: { issues: parsed.error.issues },
+      });
+    }
+    this.#output = parsed.data;
+    this.#currentStepId = undefined;
+    await this.#finish('succeeded');
+    return { runId: this.runId, status: 'succeeded', output: parsed.data, state: this.#snapshot() };
+  }
+
+  async #finishFailed(
+    failure: Omit<StepFailure, 'retryable'> & { retryable?: boolean; stepId?: string },
+  ): Promise<WorkflowRunResult<TOutput>> {
+    const { retryable: _retryable, ...rest } = failure;
+    this.#error = rest;
+    await this.#finish('failed');
+    return { runId: this.runId, status: 'failed', error: rest, state: this.#snapshot() };
+  }
+
+  async #finishCanceled(): Promise<WorkflowRunResult<TOutput>> {
+    await this.#finish('canceled');
+    return { runId: this.runId, status: 'canceled', state: this.#snapshot() };
+  }
+
+  async #finish(status: 'succeeded' | 'failed' | 'canceled'): Promise<void> {
+    this.#finishedAt = this.#timestamp();
+    await this.#setStatus(status);
+    this.#emit({
+      type: 'run-finished',
+      status,
+      ...(this.#error && { error: this.#error }),
+    });
+  }
+
+  async #setStatus(to: WorkflowRunStatus): Promise<void> {
+    const from = this.#status;
+    assertRunTransition(from, to);
+    this.#status = to;
+    this.#emit({ type: 'run-status', from, to });
+    await this.#save();
+  }
+
+  #context(arrivedVia: WorkflowContext<TInput>['failure']): WorkflowContext<TInput> {
+    const outputs = this.#outputs;
+    const visits = this.#visits;
+    return {
+      runId: this.runId,
+      workflowId: this.workflow.id,
+      input: this.input,
+      failure: arrivedVia,
+      output: <T>(step: StepRef<T>) => outputs[step.id] as T | undefined,
+      require: <T>(step: StepRef<T>) => {
+        if (!(step.id in outputs)) {
+          throw new WorkflowError('INVALID_DEFINITION', `Step "${step.id}" has no output yet`);
+        }
+        return outputs[step.id] as T;
+      },
+      visits: (step) => visits[typeof step === 'string' ? step : step.id] ?? 0,
+    };
+  }
+
+  #emit(payload: WorkflowEventPayload): void {
+    if (!this.deps.onEvent) return;
+    try {
+      this.deps.onEvent({
+        ...payload,
+        runId: this.runId,
+        workflowId: this.workflow.id,
+        timestamp: this.deps.now(),
+      });
+    } catch (error) {
+      this.deps.logger?.warn('Workflow event listener threw', { error: String(error) });
+    }
+  }
+
+  /** A method, not a property read: TS would keep stale narrowing across awaits. */
+  #canceled(): boolean {
+    return this.signal.aborted;
+  }
+
+  #timestamp(): string {
+    return this.deps.now().toISOString();
+  }
+
+  async #save(): Promise<void> {
+    this.#updatedAt = this.#timestamp();
+    await this.deps.store.save(this.#snapshot());
+  }
+
+  #snapshot(): WorkflowRunState {
+    return {
+      runId: this.runId,
+      workflowId: this.workflow.id,
+      status: this.#status,
+      input: this.input,
+      ...(this.#output !== undefined && { output: this.#output }),
+      ...(this.#currentStepId !== undefined && { currentStepId: this.#currentStepId }),
+      outputs: { ...this.#outputs },
+      visits: { ...this.#visits },
+      stepExecutions: this.#stepExecutions,
+      sessions: { ...this.#sessions },
+      attempts: [...this.#attempts],
+      transitions: [...this.#transitions],
+      ...(this.#error && { error: this.#error }),
+      createdAt: this.#createdAt,
+      updatedAt: this.#updatedAt,
+      ...(this.#finishedAt !== undefined && { finishedAt: this.#finishedAt }),
+    };
+  }
+}
+
+type Abortable<T> =
+  | { readonly kind: 'value'; readonly value: T }
+  | { readonly kind: 'error'; readonly error: unknown }
+  | { readonly kind: 'aborted' };
+
+/** Runs developer code, giving up (not waiting) as soon as `signal` aborts. */
+async function runAbortable<T>(
+  fn: () => T | Promise<T>,
+  signal: AbortSignal,
+): Promise<Abortable<T>> {
+  if (signal.aborted) return { kind: 'aborted' };
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<Abortable<T>>((resolve) => {
+    onAbort = () => {
+      resolve({ kind: 'aborted' });
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  const work = Promise.resolve()
+    .then(fn)
+    .then(
+      (value): Abortable<T> => ({ kind: 'value', value }),
+      (error: unknown): Abortable<T> => ({ kind: 'error', error }),
+    );
+  try {
+    return await Promise.race([work, aborted]);
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
+}
+
+function toolFailure(stepId: string, error: unknown): AttemptResult {
+  if (error instanceof StepError) return { kind: 'failed', failure: error.failure };
+  return {
+    kind: 'failed',
+    failure: {
+      code: 'TOOL_FAILED',
+      message: `Step "${stepId}" threw: ${errorMessage(error)}`,
+      retryable: false,
+    },
+  };
+}
+
+function stepError(message: string, error: unknown): AttemptResult {
+  return {
+    kind: 'failed',
+    failure: {
+      code: 'STEP_ERROR',
+      message: `${message}: ${errorMessage(error)}`,
+      retryable: false,
+    },
+  };
+}
+
+function safeRetryOn(retryOn: (failure: StepFailure) => boolean, failure: StepFailure): boolean {
+  try {
+    return retryOn(failure);
+  } catch {
+    return false;
+  }
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }

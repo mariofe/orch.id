@@ -1,0 +1,3 @@
+Reading additional input from stdin...
+WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.
+2026-12-17T20:27:49.409920Z ERROR codex_app_server::bespoke_event_handling: client approval request failed
