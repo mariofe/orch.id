@@ -1,0 +1,42 @@
+import type { AgentErrorInfo } from './errors.js';
+
+export type AgentExecutionStatus = 'succeeded' | 'failed' | 'timed-out' | 'canceled';
+
+export interface TokenUsage {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheReadInputTokens?: number;
+  readonly cacheCreationInputTokens?: number;
+  readonly costUsd?: number;
+}
+
+interface AgentResponseBase {
+  readonly providerId: string;
+  /** The agent's final textual output (may be partial or empty on failure). */
+  readonly output: string;
+  /** Session to pass as `sessionId` to continue this conversation. */
+  readonly sessionId?: string;
+  readonly durationMs: number;
+  readonly usage?: TokenUsage;
+  /** Exit code of the provider process, when there was one. */
+  readonly exitCode?: number;
+}
+
+export interface AgentSuccessResponse<T = unknown> extends AgentResponseBase {
+  readonly status: 'succeeded';
+  /** Present when the request had an `outputSchema`; validated against it. */
+  readonly structuredOutput?: T;
+  readonly error?: never;
+}
+
+export interface AgentFailureResponse extends AgentResponseBase {
+  readonly status: Exclude<AgentExecutionStatus, 'succeeded'>;
+  readonly error: AgentErrorInfo;
+  readonly structuredOutput?: never;
+}
+
+/**
+ * Outcome of one agent execution. Failures are values, not exceptions: switch
+ * on `status`. `error` is present exactly when the execution did not succeed.
+ */
+export type AgentResponse<T = unknown> = AgentSuccessResponse<T> | AgentFailureResponse;
