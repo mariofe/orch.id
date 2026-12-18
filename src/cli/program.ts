@@ -3,20 +3,32 @@ import { Command } from 'commander';
 import { loadConfig } from '../config/config.js';
 import { createContainer, type Container } from '../container.js';
 import { registerDoctorCommand } from './commands/doctor.js';
+import {
+  registerCancelCommand,
+  registerDiffCommand,
+  registerInitCommand,
+  registerResumeCommand,
+  registerStatusCommand,
+} from './commands/manage.js';
 import { registerProvidersCommand } from './commands/providers.js';
+import {
+  registerArchitectCommand,
+  registerDevelopmentCommand,
+  registerReviewCommand,
+} from './commands/run.js';
+import type { CliIO, CommandContext } from './shared.js';
 
-export interface CliIO {
-  /** Command output (stdout). */
-  readonly out: (text: string) => void;
-  /** Diagnostics (stderr). */
-  readonly err: (text: string) => void;
-}
+export type { CliIO } from './shared.js';
 
 export interface ProgramDependencies {
   readonly version: string;
   readonly io: CliIO;
   /** Builds the container lazily, after global options are parsed. */
   readonly createContainer: (options: GlobalOptions) => Promise<Container>;
+  /** Aborted on Ctrl-C (SIGINT): running tasks stop safely. */
+  readonly signal?: AbortSignal;
+  /** Default repository directory. Default: `process.cwd()`. */
+  readonly cwd?: string;
 }
 
 export interface GlobalOptions {
@@ -28,6 +40,20 @@ export const defaultContainerFactory = async (options: GlobalOptions): Promise<C
     await loadConfig(options.config === undefined ? {} : { configPath: options.config }),
   );
 
+const EXAMPLES = `
+Examples:
+  $ harness init                                   set up validation commands and project memory
+  $ harness quick "Fix the typo in the README"     one agent, one commit on a task branch
+  $ harness fix "Dates are off by one in reports"  implement, validate, correct (bounded)
+  $ harness feature "Add CSV export" --provider codex
+  $ harness review --base main                     read-only review of your changes
+  $ harness architect "Introduce a plugin system" -o plugins.md
+  $ harness status                                 active and completed tasks
+  $ harness diff <task>  /  resume <task>  /  cancel <task>
+
+Configuration (later wins): ~/.codexclaude-harness/config.json (or $HARNESS_HOME), --config <file>,
+the repository's .harness/config.json ("workflows"), then command-line flags.`;
+
 export function createProgram(deps: ProgramDependencies): Command {
   const program = new Command()
     .name('harness')
@@ -35,15 +61,35 @@ export function createProgram(deps: ProgramDependencies): Command {
     .version(deps.version)
     .option('-c, --config <path>', 'path to harness config file')
     .showHelpAfterError()
+    // Throw instead of exiting; set before the commands so they inherit it.
+    // main.ts maps the error to an exit code (usage errors: 2).
+    .exitOverride()
+    .addHelpText('after', EXAMPLES)
     .configureOutput({
       writeOut: deps.io.out,
       writeErr: deps.io.err,
     });
 
-  const getContainer = () => deps.createContainer(program.opts<GlobalOptions>());
+  let container: Promise<Container> | undefined;
+  const ctx: CommandContext = {
+    io: deps.io,
+    getContainer: () => (container ??= deps.createContainer(program.opts<GlobalOptions>())),
+    cwd: deps.cwd ?? process.cwd(),
+    ...(deps.signal && { signal: deps.signal }),
+  };
 
-  registerProvidersCommand(program, { io: deps.io, getContainer });
-  registerDoctorCommand(program, { io: deps.io, getContainer });
+  registerInitCommand(program, ctx);
+  registerDevelopmentCommand(program, ctx, 'quick');
+  registerDevelopmentCommand(program, ctx, 'fix');
+  registerDevelopmentCommand(program, ctx, 'feature');
+  registerReviewCommand(program, ctx);
+  registerArchitectCommand(program, ctx);
+  registerStatusCommand(program, ctx);
+  registerResumeCommand(program, ctx);
+  registerCancelCommand(program, ctx);
+  registerDiffCommand(program, ctx);
+  registerDoctorCommand(program, ctx);
+  registerProvidersCommand(program, ctx);
 
   return program;
 }

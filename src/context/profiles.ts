@@ -14,7 +14,9 @@ export interface RoleProfile {
 
 const ALWAYS: readonly ContextCategory[] = ['harness-instructions', 'role-instructions'];
 
-const TASK_ROLE_PROFILES: Readonly<Record<Exclude<AgentRole, 'inspector'>, RoleProfile>> = {
+const TASK_ROLE_PROFILES: Readonly<
+  Record<Exclude<AgentRole, 'inspector' | 'architect' | 'critic'>, RoleProfile>
+> = {
   planner: {
     categories: new Set([...ALWAYS, 'project-knowledge', 'task-requirements', 'repository']),
     excludeOrigins: new Set(['agent:implementer', 'agent:corrector', 'agent:reviewer']),
@@ -117,9 +119,67 @@ const INSPECTOR_PROFILE: RoleProfile = {
   ].join('\n'),
 };
 
+/**
+ * Architecture proposals (`src/workflows/architect/`). Read-only: the
+ * architect describes changes, it never makes them. When revising, it sees
+ * its current proposal and the critique.
+ */
+const ARCHITECT_PROFILE: RoleProfile = {
+  categories: new Set([
+    ...ALWAYS,
+    'project-knowledge',
+    'task-requirements',
+    'repository',
+    'task-progress',
+    'execution-results',
+  ]),
+  excludeOrigins: new Set(['agent:implementer', 'agent:corrector', 'agent:reviewer']),
+  repository: ['head', 'tree', 'conventions'],
+  instructions: [
+    'Role: architect. Study the repository in your working directory (read-only; do not modify any file) and propose an architecture for the task requirements.',
+    '- Ground the proposal in the code that exists: name the real modules, files and constraints you found.',
+    '- Number decisions DEC-1, DEC-2, … Give each a rationale and the alternatives you rejected.',
+    '- Name concrete risks with severity and mitigation, and an ordered list of implementation steps.',
+    '- Put what you could not decide under open questions instead of guessing.',
+    '- When revising: address every blocker and major concern of the critique, keep what was sound, and say in the summary what changed.',
+  ].join('\n'),
+};
+
+/**
+ * Independent critique of an architecture proposal: a fresh session that
+ * sees the requirements, the repository and the proposal itself, never the
+ * architect's conversation or earlier critiques.
+ */
+const CRITIC_PROFILE: RoleProfile = {
+  categories: new Set([
+    ...ALWAYS,
+    'project-knowledge',
+    'task-requirements',
+    'repository',
+    'task-progress',
+  ]),
+  excludeOrigins: new Set([
+    'agent:critic',
+    'agent:implementer',
+    'agent:corrector',
+    'agent:reviewer',
+  ]),
+  repository: ['head', 'tree', 'conventions'],
+  instructions: [
+    'Role: critic. You independently critique the architecture proposal below against the requirements and the repository in your working directory (read-only; do not modify any file).',
+    '- Check the claims against the code. Do not trust statements that something is already handled.',
+    '- Look for unmet requirements, wrong assumptions about the code, missing failure handling, security problems, needless complexity and risky migration steps.',
+    '- Severity: blocker/major = the proposal must change; minor = optional improvement.',
+    '- verdict "sound" only if there are no blocker/major concerns; otherwise "revise" with at least one blocker/major concern.',
+    '- Use "" for suggestion when you have none.',
+  ].join('\n'),
+};
+
 export const ROLE_PROFILES: Readonly<Record<AgentRole, RoleProfile>> = {
   ...TASK_ROLE_PROFILES,
   inspector: INSPECTOR_PROFILE,
+  architect: ARCHITECT_PROFILE,
+  critic: CRITIC_PROFILE,
 };
 
 export type SessionDecision =

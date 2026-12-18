@@ -70,7 +70,29 @@ state records a `resumePoint`:
 `run()` refuses an id that already has a stored run. `onCheckpoint(state)` is called
 after every save. Errors in it are logged and never fail the run.
 
-## Feature task state
+### Pausing for approval
+
+An approval handler may answer `{ approved: false, deferred: true }`. The run then
+stops at the gate with status `awaiting-approval` (`WorkflowRunResult` has
+`stepId`), emits `run-paused`, keeps its `resumePoint` and records no decision. A
+later `resume` asks the handler again. The CLI defers when it has no terminal, and
+`harness resume <task> --approve` gives the approval.
+
+### Cancelling
+
+`engine.requestCancel(runId)` cancels from anywhere:
+
+| Situation                           | What happens                                                                                                                                    | Outcome            |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
+| Run is active in this engine        | aborted through its signal                                                                                                                      | `signaled`         |
+| Run is held by another live process | a request file `<state>/cancel/<runId>.cancel` is written. That engine polls it (`cancelPollMs`, default 1 s), aborts, and removes the request. | `requested`        |
+| Run is paused, or its process died  | the lease is taken; the run is marked `canceled`, the workspace finalized as canceled (kept), and the resume point dropped                      | `canceled`         |
+| Run already finished                | nothing                                                                                                                                         | `already-finished` |
+
+Without a `cancellations` store, the second case is `RUN_LOCKED`. `harness cancel`
+waits for a `requested` cancellation to take effect (`--wait`, default 30 s).
+
+## Task state (all CLI workflows)
 
 `runFeatureWorkflow` with `tasks` and `archive` stores (the container provides both)
 keeps a `FeatureTaskState` per task, updated at every checkpoint:
@@ -103,6 +125,15 @@ const result = await resumeFeatureWorkflow(deps, {
 
 A different validation plan is refused (`VALIDATION_NOT_AUTHORIZED`), because
 resuming must not change what validates the work.
+
+`TaskService` (`container.taskService`, used by the CLI) records every workflow this
+way. Records are keyed by task id: the workspace task id for `quick`/`fix`/`feature`,
+and `review-…`/`architect-…` (equal to the run id) for the read-only workflows.
+`options.workflow` says which workflow to rebuild on resume. It also stores the
+resolved timeouts, the validation selection and, for reviews, the reviewed target.
+A task that ran without validation stores a `null` fingerprint and resumes without
+a plan. `list()` combines records with lease holders, so a task whose process died
+shows as `interrupted` rather than `running`.
 
 ## Context compaction
 

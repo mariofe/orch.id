@@ -47,7 +47,7 @@ function setup(codexLoggedIn: boolean) {
 describe('harness doctor', () => {
   it('reports both providers as available', async () => {
     const { program, out } = setup(true);
-    await program.parseAsync(['doctor'], { from: 'user' });
+    await program.parseAsync(['doctor', '--no-project'], { from: 'user' });
     const text = out.join('');
     expect(text).toMatch(/OK {3}claude-code +v2\.1\.348 +auth: claude\.ai/);
     expect(text).toMatch(/OK {3}codex +v0\.177\.4 +auth: chatgpt/);
@@ -56,7 +56,9 @@ describe('harness doctor', () => {
 
   it('fails and lists problems when a provider is unavailable', async () => {
     const { program, out } = setup(false);
-    await expect(program.parseAsync(['doctor'], { from: 'user' })).rejects.toMatchObject({
+    await expect(
+      program.parseAsync(['doctor', '--no-project'], { from: 'user' }),
+    ).rejects.toMatchObject({
       code: 'PROVIDERS_UNAVAILABLE',
     });
     expect(out.join('')).toContain('FAIL codex');
@@ -65,8 +67,12 @@ describe('harness doctor', () => {
 
   it('supports --json and --provider, and never runs a prompt', async () => {
     const { program, out, runner } = setup(true);
-    await program.parseAsync(['doctor', '--json', '--provider', 'claude-code'], { from: 'user' });
-    const results = JSON.parse(out.join('')) as { providerId: string; available: boolean }[];
+    await program.parseAsync(['doctor', '--json', '--no-project', '--provider', 'claude-code'], {
+      from: 'user',
+    });
+    const { providers: results } = JSON.parse(out.join('')) as {
+      providers: { providerId: string; available: boolean }[];
+    };
     expect(results).toEqual([
       expect.objectContaining({ providerId: 'claude-code', available: true }),
     ]);

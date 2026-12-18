@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, symlink } from 'node:fs/promises';
 import path from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
@@ -592,5 +592,25 @@ describe('WorkspaceManager.merge', () => {
     await manager.merge('t', { into: 'main', approve: () => true });
     await manager.remove('t');
     expect(await repo.sh(['for-each-ref', '--format=%(refname)'], remote)).toBe('');
+  });
+});
+
+describe('symlinked workspace roots', () => {
+  it('accepts a worktree reached through a symlink (e.g. macOS /var or a linked home)', async () => {
+    const repo = await createRepo();
+    const real = path.join(repo.dir, 'real-root');
+    const link = path.join(repo.dir, 'linked-root');
+    await mkdir(real);
+    await symlink(real, link, 'dir');
+    const manager = repo.manager({ root: link });
+    const { workspace } = await manager.create({
+      repository: repo.root,
+      taskId: 'linked',
+      base: 'HEAD',
+    });
+    expect(workspace.path.startsWith(link)).toBe(true);
+    await repo.write('src/app.ts', 'export const a = 3;\n', workspace.path);
+    // Identity checks compare canonical paths, so this is not a mismatch.
+    expect((await manager.changes('linked')).summary.filesChanged).toBe(1);
   });
 });

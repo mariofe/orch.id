@@ -89,15 +89,30 @@ export const FeatureTaskStateSchema = z.strictObject({
   archived: z.array(z.string()),
   /** Settings needed to rebuild the same workflow when resuming. */
   options: z.strictObject({
+    /** Which workflow the task runs (records before this field: `feature`). */
+    workflow: z.enum(['feature', 'fix', 'quick', 'review', 'architect']).default('feature'),
     repository: z.string(),
     base: z.string(),
     agents: z.record(z.string(), z.string()),
     models: z.record(z.string(), z.string()),
     maxCorrections: z.number().int().nonnegative(),
+    maxRevisions: z.number().int().nonnegative().default(0),
+    /** Per-role step timeouts (ms), plus `validation`. */
+    timeouts: z.record(z.string(), z.number()).default({}),
     cleanup: z.enum(['keep', 'remove-if-unchanged']),
     continueImplementationSession: z.boolean(),
-    /** Fingerprint of the validation plan the run was started with. */
-    validationFingerprint: z.string(),
+    /** Fingerprint of the validation plan the run was started with; null without validation. */
+    validationFingerprint: z.string().nullable(),
+    /** Which configured commands were selected, so a resume selects the same. */
+    validationSelection: z
+      .strictObject({ only: z.array(z.string()).nullable(), failFast: z.boolean().nullable() })
+      .nullable()
+      .default(null),
+    /** What `review` looked at: a task's branch, or the repository against a base. */
+    reviewTarget: z
+      .strictObject({ taskId: z.string().nullable(), base: z.string().nullable() })
+      .nullable()
+      .default(null),
   }),
   updatedAt: z.string(),
 });

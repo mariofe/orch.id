@@ -51,6 +51,76 @@ export interface FeatureContextDependencies {
   readonly compaction?: CompactionConfig;
   /** Capabilities of a registered provider (for its context window and session support). */
   readonly capabilities?: (providerId: string) => AgentCapabilities | undefined;
+  /** Where to read project memory when the run has no workspace (e.g. `review`). */
+  readonly memoryTarget?: { readonly repositoryRoot: string; readonly baseCommit: string };
+  /** Additional items offered to a role (the role profile still selects). */
+  readonly extraItems?: (role: AgentRole) => ContextItem[];
+}
+
+/**
+ * On-demand repository state of `directory`, plus project memory and notes
+ * of the repository read at `baseCommit` (so edits in a worktree never count).
+ */
+export function projectContextSources(
+  deps: Pick<
+    FeatureContextDependencies,
+    'git' | 'knowledge' | 'memory' | 'maxTaskRecords' | 'memoryCache'
+  >,
+  target: {
+    readonly directory: string | undefined;
+    readonly repositoryRoot?: string;
+    readonly baseCommit?: string;
+  },
+): ContextSource[] {
+  const sources: ContextSource[] = [];
+  const { directory, repositoryRoot, baseCommit } = target;
+  if (directory !== undefined && deps.git) {
+    const repository = new RepositoryContextSource(deps.git, directory);
+    sources.push({
+      id: 'source:repository',
+      categories: ['repository'],
+      load: ({ profile }) => repository.load(profile.repository),
+    });
+  }
+  if (repositoryRoot !== undefined && baseCommit !== undefined && deps.memory && deps.git) {
+    const manager = deps.memory;
+    const git = deps.git;
+    const key = `${repositoryRoot}@${baseCommit}`;
+    const load = async (): Promise<ContextItem[]> => {
+      const loaded = await manager.load(repositoryRoot, { ref: baseCommit });
+      const [stale, instructions] = await Promise.all([
+        detectStaleMemory(git, repositoryRoot, loaded.memory, { head: baseCommit }),
+        readInstructionStatements({ root: repositoryRoot, ref: baseCommit, git }),
+      ]);
+      return memoryContextItems(loaded, {
+        stale,
+        instructions,
+        ...(deps.maxTaskRecords !== undefined && { maxTasks: deps.maxTaskRecords }),
+      });
+    };
+    sources.push({
+      id: 'source:project-memory',
+      categories: ['project-knowledge'],
+      load: () => {
+        if (!deps.memoryCache) return load();
+        let cached = deps.memoryCache.get(key);
+        if (!cached) {
+          cached = load();
+          deps.memoryCache.set(key, cached);
+        }
+        return cached;
+      },
+    });
+  }
+  if (repositoryRoot !== undefined && deps.knowledge) {
+    const store = deps.knowledge;
+    sources.push({
+      id: 'source:knowledge',
+      categories: ['project-knowledge'],
+      load: async () => knowledgeItems(await store.list(repositoryRoot)),
+    });
+  }
+  return sources;
 }
 
 /** Steps whose turns form the implementation session lineage. */
@@ -127,57 +197,15 @@ export async function buildFeaturePrompt(
   const lineage = `${ctx.runId}:implementation:${String(generation)}`;
   const implementationLine = role === 'implementer' || role === 'corrector';
 
-  const sources: ContextSource[] = [];
-  if (workspace && deps.git) {
-    const repository = new RepositoryContextSource(deps.git, workspace.path);
-    sources.push({
-      id: 'source:repository',
-      categories: ['repository'],
-      load: ({ profile }) => repository.load(profile.repository),
-    });
-  }
-  if (workspace && deps.memory && deps.git) {
-    const manager = deps.memory;
-    const git = deps.git;
-    const key = `${workspace.repositoryRoot}@${workspace.baseCommit}`;
-    const load = async (): Promise<ContextItem[]> => {
-      // At the base commit: edits an agent makes in the worktree never change
-      // what counts as project memory or instructions.
-      const root = workspace.repositoryRoot;
-      const ref = workspace.baseCommit;
-      const loaded = await manager.load(root, { ref });
-      const [stale, instructions] = await Promise.all([
-        detectStaleMemory(git, root, loaded.memory, { head: ref }),
-        readInstructionStatements({ root, ref, git }),
-      ]);
-      return memoryContextItems(loaded, {
-        stale,
-        instructions,
-        ...(deps.maxTaskRecords !== undefined && { maxTasks: deps.maxTaskRecords }),
-      });
-    };
-    sources.push({
-      id: 'source:project-memory',
-      categories: ['project-knowledge'],
-      load: () => {
-        if (!deps.memoryCache) return load();
-        let cached = deps.memoryCache.get(key);
-        if (!cached) {
-          cached = load();
-          deps.memoryCache.set(key, cached);
-        }
-        return cached;
-      },
-    });
-  }
-  if (workspace && deps.knowledge) {
-    const store = deps.knowledge;
-    sources.push({
-      id: 'source:knowledge',
-      categories: ['project-knowledge'],
-      load: async () => knowledgeItems(await store.list(workspace.repositoryRoot)),
-    });
-  }
+  const sources = projectContextSources(deps, {
+    directory: workspace?.path ?? ctx.workingDirectory,
+    ...(workspace
+      ? { repositoryRoot: workspace.repositoryRoot, baseCommit: workspace.baseCommit }
+      : deps.memoryTarget && {
+          repositoryRoot: deps.memoryTarget.repositoryRoot,
+          baseCommit: deps.memoryTarget.baseCommit,
+        }),
+  });
 
   const built = await deps.builder.build({
     role,
@@ -189,6 +217,7 @@ export async function buildFeaturePrompt(
         : { mode: 'fresh', ...(implementationLine && { key: lineage }) },
     items: [
       ...taskItems(role, ctx),
+      ...(deps.extraItems?.(role) ?? []),
       // A correction without its earlier conversation gets the compacted summary.
       ...(role === 'corrector' && session.mode === 'fresh' ? [compactedSummaryItem(ctx)] : []),
     ],

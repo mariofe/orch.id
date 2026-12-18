@@ -344,9 +344,19 @@ export interface Lease {
   release(): Promise<void>;
 }
 
+export interface LeaseHolder {
+  readonly pid: number;
+  readonly host: string;
+  readonly acquiredAt: string;
+  /** False when the holder process is gone (same host); undefined on another host. */
+  readonly alive: boolean | undefined;
+}
+
 export interface LeaseProvider {
   /** Throws `LEASE_HELD` if a live holder has it. Takes over stale leases. */
   acquire(key: string): Promise<Lease>;
+  /** Who holds the lease, if anyone (for status displays; never for decisions). */
+  inspect?(key: string): Promise<LeaseHolder | undefined>;
 }
 
 const LeaseFileSchema = z.object({
@@ -423,6 +433,19 @@ export class FileLeases implements LeaseProvider {
       }
     }
     throw new StoreError('LEASE_HELD', `"${key}" is locked`);
+  }
+
+  async inspect(key: string): Promise<LeaseHolder | undefined> {
+    assertRecordId(key);
+    const holder = await this.#holder(path.join(this.directory, `${key}.lock`));
+    if (!holder) return undefined;
+    const isAlive = this.options.isAlive ?? isProcessAlive;
+    return {
+      pid: holder.pid,
+      host: holder.host,
+      acquiredAt: holder.acquiredAt,
+      alive: holder.host === hostname() ? isAlive(holder.pid) : undefined,
+    };
   }
 
   async #holder(file: string): Promise<z.output<typeof LeaseFileSchema> | undefined> {

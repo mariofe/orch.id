@@ -52,6 +52,8 @@ export const AGENT_ROLES = [
   'reviewer',
   'corrector',
   'inspector',
+  'architect',
+  'critic',
 ] as const;
 export type AgentRole = (typeof AGENT_ROLES)[number];
 

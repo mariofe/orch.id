@@ -13,6 +13,7 @@ import {
   FileLeases,
   FileRecordStore,
   type Lease,
+  type LeaseHolder,
   type LeaseProvider,
   type StoreIssue,
 } from './record-store.js';
@@ -126,6 +127,8 @@ export interface WorkflowRunStore {
    * execute (or resume) the same run. Optional for in-memory stores.
    */
   acquire?(runId: string): Promise<Lease>;
+  /** Who currently holds the run's lease (display only). */
+  holder?(runId: string): Promise<LeaseHolder | undefined>;
 }
 
 /**
@@ -192,6 +195,10 @@ export class FileWorkflowRunStore implements WorkflowRunStore {
 
   acquire(runId: string): Promise<Lease> {
     return this.#leases.acquire(runId);
+  }
+
+  async holder(runId: string): Promise<LeaseHolder | undefined> {
+    return this.#leases.inspect?.(runId);
   }
 }
 

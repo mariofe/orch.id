@@ -9,7 +9,8 @@ import type { AgentProvider } from '../core/agent/provider.js';
 import type { AgentRegistry } from '../core/agent/registry.js';
 import type { AgentResponse } from '../core/agent/response.js';
 import type { Logger } from '../core/logger.js';
-import type { Lease } from '../persistence/record-store.js';
+import type { CancellationRequests } from '../persistence/cancellation.js';
+import type { Lease, LeaseHolder } from '../persistence/record-store.js';
 import {
   InMemoryWorkflowRunStore,
   type ResumePoint,
@@ -58,7 +59,21 @@ export interface WorkflowEngineOptions {
   readonly logger?: Logger;
   /** Needed for runs with the `workspace` option. */
   readonly workspaces?: WorkspaceLifecycle;
+  /** Lets other processes cancel runs this engine executes (`requestCancel`). */
+  readonly cancellations?: CancellationRequests;
+  /** How often active runs check for cancellation requests. Default 1000 ms. */
+  readonly cancelPollMs?: number;
 }
+
+/** What `requestCancel` did. */
+export type CancelOutcome =
+  /** The run was executing in this process and was told to stop. */
+  | { readonly outcome: 'signaled' }
+  /** Another live process runs it; it was asked to stop and will within a poll interval. */
+  | { readonly outcome: 'requested'; readonly holder?: LeaseHolder }
+  /** No process was running it (interrupted or paused): it is now canceled. */
+  | { readonly outcome: 'canceled'; readonly state: WorkflowRunState }
+  | { readonly outcome: 'already-finished'; readonly status: WorkflowRunStatus };
 
 /**
  * Runs the workflow in a fresh Git worktree on its own branch, created from
@@ -116,7 +131,9 @@ interface RunResultBase {
 export type WorkflowRunResult<TOutput> =
   | (RunResultBase & { readonly status: 'succeeded'; readonly output: TOutput })
   | (RunResultBase & { readonly status: 'failed'; readonly error: WorkflowRunFailure })
-  | (RunResultBase & { readonly status: 'canceled' });
+  | (RunResultBase & { readonly status: 'canceled' })
+  /** The approval handler deferred its decision; `resume` continues at that gate. */
+  | (RunResultBase & { readonly status: 'awaiting-approval'; readonly stepId: string });
 
 /**
  * Executes workflow definitions deterministically.
@@ -276,6 +293,8 @@ export class WorkflowEngine {
     else options.signal?.addEventListener('abort', onAbort, { once: true });
     this.#active.set(runId, controller);
     let lease: Lease | undefined;
+    let poll: ReturnType<typeof setInterval> | undefined;
+    const requests = this.options.cancellations;
     try {
       try {
         lease = await this.store.acquire?.(runId);
@@ -285,8 +304,21 @@ export class WorkflowEngine {
           `Run "${runId}" is locked: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
+      if (requests) {
+        poll = setInterval(() => {
+          void requests.isRequested(runId).then(
+            (requested) => {
+              if (requested) controller.abort(new Error('Canceled by request'));
+            },
+            () => undefined,
+          );
+        }, this.options.cancelPollMs ?? 1000);
+        poll.unref();
+      }
       return await work(controller.signal);
     } finally {
+      if (poll) clearInterval(poll);
+      await requests?.clear(runId).catch(() => undefined);
       options.signal?.removeEventListener('abort', onAbort);
       this.#active.delete(runId);
       await lease?.release().catch((error: unknown) => {
@@ -295,6 +327,73 @@ export class WorkflowEngine {
           error: String(error),
         });
       });
+    }
+  }
+
+  /**
+   * Cancels a run wherever it is. In this process: aborts it. In another live
+   * process: leaves a cancellation request it picks up (needs
+   * `cancellations`). Interrupted or paused (no live holder): marks the
+   * stored run canceled and preserves its workspace. Agents and commands are
+   * stopped through their abort signals; nothing is deleted or reverted.
+   */
+  async requestCancel(
+    runId: string,
+    options: { onCheckpoint?: (state: WorkflowRunState) => void | Promise<void> } = {},
+  ): Promise<CancelOutcome> {
+    if (this.cancel(runId, new Error('Canceled by request'))) return { outcome: 'signaled' };
+    const state = await this.store.get(runId);
+    if (!state) throw new WorkflowError('RUN_NOT_FOUND', `No stored run "${runId}"`);
+    if (isTerminal(state.status)) return { outcome: 'already-finished', status: state.status };
+    let lease: Lease | undefined;
+    try {
+      lease = await this.store.acquire?.(runId);
+    } catch {
+      if (!this.options.cancellations) {
+        throw new WorkflowError(
+          'RUN_LOCKED',
+          `Run "${runId}" is executing in another process, and this engine cannot signal it`,
+        );
+      }
+      await this.options.cancellations.request(runId);
+      const holder = await this.store.holder?.(runId);
+      return { outcome: 'requested', ...(holder && { holder }) };
+    }
+    try {
+      const current = (await this.store.get(runId)) ?? state;
+      if (isTerminal(current.status)) {
+        return { outcome: 'already-finished', status: current.status };
+      }
+      assertRunTransition(current.status, 'canceled');
+      const at = (this.options.now ?? (() => new Date()))().toISOString();
+      let workspace = current.workspace;
+      if (workspace && !('finalization' in workspace) && this.options.workspaces) {
+        try {
+          const finalization = await this.options.workspaces.finalize(
+            workspace.taskId,
+            'canceled',
+            {
+              cleanup: workspace.cleanup ?? 'remove-if-unchanged',
+            },
+          );
+          workspace = { ...workspace, finalization };
+        } catch (error) {
+          workspace = { ...workspace, finalizeError: String(error) };
+        }
+      }
+      const { resumePoint: _point, ...rest } = current;
+      const canceled: WorkflowRunState = {
+        ...rest,
+        status: 'canceled',
+        ...(workspace && { workspace }),
+        updatedAt: at,
+        finishedAt: at,
+      };
+      await this.store.save(canceled);
+      await options.onCheckpoint?.(canceled);
+      return { outcome: 'canceled', state: canceled };
+    } finally {
+      await lease?.release().catch(() => undefined);
     }
   }
 
@@ -311,7 +410,6 @@ export class WorkflowEngine {
     return [...this.#active.keys()];
   }
 
-  /** The store used when none was injected (exposed for inspection). */
   /** The registry agent steps run on (e.g. to look up provider capabilities). */
   get agents(): AgentRegistry {
     return this.options.agents;
@@ -459,7 +557,8 @@ interface RunDependencies {
 type AttemptResult =
   | { readonly kind: 'succeeded'; readonly output: unknown }
   | { readonly kind: 'failed'; readonly failure: StepFailure }
-  | { readonly kind: 'canceled' };
+  | { readonly kind: 'canceled' }
+  | { readonly kind: 'deferred' };
 
 type StepOutcome = AttemptResult;
 
@@ -603,6 +702,7 @@ class WorkflowRun<TInput, TOutput> {
 
       const outcome = await this.#executeStep(step, visit, arrivedVia, firstAttempt);
       if (outcome.kind === 'canceled') return this.#finishCanceled();
+      if (outcome.kind === 'deferred') return this.#pause(stepId);
 
       let next: { to: string; reason: TransitionRecord['reason']; label?: string };
       if (outcome.kind === 'succeeded') {
@@ -710,6 +810,8 @@ class WorkflowRun<TInput, TOutput> {
         timeout.dispose();
       }
       if (result.kind === 'failed' && this.#canceled()) result = { kind: 'canceled' };
+      // Nothing was decided: no attempt is recorded, and a resume asks again.
+      if (result.kind === 'deferred') return result;
 
       this.#attempts.push({
         stepId: step.id,
@@ -947,10 +1049,13 @@ class WorkflowRun<TInput, TOutput> {
       context.signal,
     );
     if (this.#canceled()) return { kind: 'canceled' };
+    const decision = run.kind === 'value' ? ApprovalDecisionSchema.safeParse(run.value) : undefined;
+    if (decision?.success && !decision.data.approved && decision.data.deferred === true) {
+      return { kind: 'deferred' };
+    }
     await this.#setStatus('running');
 
     if (run.kind === 'aborted') return this.#abortResult(step, context.signal);
-    const decision = run.kind === 'value' ? ApprovalDecisionSchema.safeParse(run.value) : undefined;
     if (!decision?.success || !decision.data.approved) {
       const reason =
         run.kind === 'error'
@@ -1014,6 +1119,13 @@ class WorkflowRun<TInput, TOutput> {
     this.#error = rest;
     await this.#finish('failed');
     return { runId: this.runId, status: 'failed', error: rest, state: this.#snapshot() };
+  }
+
+  /** Stops at an approval gate whose decision was deferred; the run stays resumable. */
+  async #pause(stepId: string): Promise<WorkflowRunResult<TOutput>> {
+    await this.#save();
+    this.#emit({ type: 'run-paused', stepId });
+    return { runId: this.runId, status: 'awaiting-approval', stepId, state: this.#snapshot() };
   }
 
   async #finishCanceled(): Promise<WorkflowRunResult<TOutput>> {

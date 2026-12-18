@@ -8,7 +8,15 @@ import type { ChangeSet } from '../../workspace/changes.js';
 import type { RunWorkspace } from '../../workspace/lifecycle.js';
 import { defineWorkflow } from '../define.js';
 import { stepsFor } from '../steps.js';
-import { END, StepError, WorkflowError, type WorkflowContext } from '../workflow.js';
+import { z } from 'zod';
+
+import {
+  ApprovalDecisionSchema,
+  END,
+  StepError,
+  WorkflowError,
+  type WorkflowContext,
+} from '../workflow.js';
 import { ContextBuilder } from '../../context/builder.js';
 import type { ProjectKnowledgeStore } from '../../context/knowledge.js';
 import type { CompactionConfig } from '../../context/compaction.js';
@@ -37,6 +45,8 @@ import {
 } from './schemas.js';
 
 export const FEATURE_WORKFLOW_ID = 'feature-development';
+export const FIX_WORKFLOW_ID = 'bug-fix';
+export const QUICK_WORKFLOW_ID = 'quick-task';
 
 export type FeatureRole = 'planner' | 'implementer' | 'reviewer' | 'corrector';
 
@@ -106,6 +116,74 @@ const DEFAULT_TIMEOUTS: Readonly<Record<FeatureRole | 'validation', number>> = {
 const DEFAULT_AUTHOR = { name: 'codexclaude-harness', email: 'harness@localhost' };
 
 /**
+ * Which stages a development workflow has. All variants share the same steps,
+ * transitions and invariants; a variant only leaves stages out.
+ */
+export interface DevelopmentVariant {
+  readonly id: string;
+  readonly description: string;
+  /** Planner step (and acceptance criteria). Required for `review`. */
+  readonly plan: boolean;
+  /** Independent review after passing validation. */
+  readonly review: boolean;
+  /** Required validation (and corrections on failure). */
+  readonly validation: boolean;
+  /** Human approval at the end. */
+  readonly approval: boolean;
+}
+
+export const FEATURE_VARIANT: DevelopmentVariant = {
+  id: 'feature-development',
+  description: 'Plan, implement, validate, review and correct a feature in an isolated workspace',
+  plan: true,
+  review: true,
+  validation: true,
+  approval: true,
+};
+
+export const FIX_VARIANT: DevelopmentVariant = {
+  id: 'bug-fix',
+  description: 'Fix a bug in an isolated workspace, validate it and correct it within a budget',
+  plan: false,
+  review: false,
+  validation: true,
+  approval: false,
+};
+
+export function quickVariant(validate: boolean): DevelopmentVariant {
+  return {
+    id: 'quick-task',
+    description: 'One agent makes a small change in an isolated workspace',
+    plan: false,
+    review: false,
+    validation: validate,
+    approval: false,
+  };
+}
+
+/**
+ * Result of `fix` and `quick`: like the feature result, without the stages
+ * those workflows leave out. Validation, when it ran, must have passed.
+ */
+export const DevelopmentResultSchema = z.object({
+  taskId: z.string(),
+  branch: z.string(),
+  baseCommit: z.string(),
+  headCommit: z.string(),
+  plan: ImplementationPlanSchema.nullable(),
+  review: ReviewSchema.nullable(),
+  validation: ValidationRunReportSchema.refine((report) => report.passed, {
+    error: 'required validation did not pass',
+  }).nullable(),
+  changes: ChangeSnapshotSchema.omit({ diff: true, diffTruncated: true }),
+  corrections: z.number().int().nonnegative(),
+  approval: ApprovalDecisionSchema.refine((d) => d.approved, {
+    error: 'changes were not approved',
+  }).nullable(),
+});
+export type DevelopmentResult = z.output<typeof DevelopmentResultSchema>;
+
+/**
  * Plan → implement → validate → review, with up to `maxCorrections`
  * correction rounds, then human approval.
  *
@@ -114,6 +192,46 @@ const DEFAULT_AUTHOR = { name: 'codexclaude-harness', email: 'harness@localhost'
  * that is on the branch, and a human approved.
  */
 export function createFeatureWorkflow(options: FeatureWorkflowOptions) {
+  return buildDevelopmentWorkflow(options, FEATURE_VARIANT, FeatureResultSchema);
+}
+
+/**
+ * Implement → validate, with up to `maxCorrections` correction rounds, then
+ * commit. Succeeds only if the latest validation passed on the committed
+ * result. No planner, no reviewer: inspect it with `harness diff`.
+ */
+export function createFixWorkflow(options: FeatureWorkflowOptions) {
+  return buildDevelopmentWorkflow(options, FIX_VARIANT, DevelopmentResultSchema);
+}
+
+/**
+ * One implementation turn, committed on the task branch. With `validate`,
+ * the configured validation must pass (corrections per `maxCorrections`,
+ * default 0).
+ */
+export function createQuickWorkflow(
+  options: Omit<FeatureWorkflowOptions, 'validation'> & {
+    readonly validation?: FeatureWorkflowOptions['validation'];
+  },
+) {
+  const validate = options.validation !== undefined;
+  return buildDevelopmentWorkflow(
+    { ...options, maxCorrections: options.maxCorrections ?? 0 },
+    quickVariant(validate),
+    DevelopmentResultSchema,
+  );
+}
+
+function buildDevelopmentWorkflow<TOutput>(
+  options: Omit<FeatureWorkflowOptions, 'validation'> & {
+    readonly validation?: FeatureWorkflowOptions['validation'];
+  },
+  variant: DevelopmentVariant,
+  output: z.ZodType<TOutput>,
+) {
+  if (variant.review && !variant.plan) {
+    throw new WorkflowError('INVALID_DEFINITION', 'A review needs a plan with acceptance criteria');
+  }
   const maxCorrections = options.maxCorrections ?? DEFAULT_MAX_CORRECTIONS;
   if (
     !Number.isInteger(maxCorrections) ||
@@ -125,10 +243,10 @@ export function createFeatureWorkflow(options: FeatureWorkflowOptions) {
       `maxCorrections must be an integer from 0 to ${String(MAX_CORRECTIONS_LIMIT)}`,
     );
   }
-  if (options.validation.plan.commands.length === 0) {
+  if (variant.validation && (options.validation?.plan.commands.length ?? 0) === 0) {
     throw new WorkflowError(
       'INVALID_DEFINITION',
-      'The feature workflow needs at least one validation command',
+      `The ${variant.id} workflow needs at least one validation command`,
     );
   }
   const agents = { ...DEFAULT_FEATURE_AGENTS, ...options.agents };
@@ -141,7 +259,7 @@ export function createFeatureWorkflow(options: FeatureWorkflowOptions) {
     (options.continueImplementationSession ?? true) && agents.corrector === agents.implementer;
   const maxDiffChars = options.maxDiffChars ?? 60_000;
   const author = options.commitAuthor ?? DEFAULT_AUTHOR;
-  const { runner, plan: validationPlan } = options.validation;
+  const validationOptions = options.validation;
   const { workspaces } = options;
   const contextDeps = {
     builder: options.context?.builder ?? new ContextBuilder(),
@@ -185,7 +303,7 @@ export function createFeatureWorkflow(options: FeatureWorkflowOptions) {
     retry: { maxAttempts: 2, delayMs: 30_000, retryOn: (f) => f.code === 'RATE_LIMITED' },
     timeoutMs: timeouts.implementer,
     prompt: promptFor('implementer'),
-    next: 'validate',
+    next: variant.validation ? 'validate' : 'snapshot',
   });
 
   const validate = step.tool({
@@ -194,12 +312,14 @@ export function createFeatureWorkflow(options: FeatureWorkflowOptions) {
     output: ValidationRunReportSchema,
     maxVisits: rounds,
     timeoutMs: timeouts.validation,
-    run: (ctx) =>
-      runner.run(validationPlan, {
+    run: (ctx) => {
+      if (!validationOptions) throw new StepError('No validation plan', { retryable: false });
+      return validationOptions.runner.run(validationOptions.plan, {
         cwd: requireWorkspace(ctx).path,
         signal: ctx.signal,
         label: ctx.runId,
-      }),
+      });
+    },
     next: [
       { to: 'snapshot', label: 'checks passed', when: (report) => report.passed },
       { to: 'prepare-correction', label: 'checks failed', when: (report) => !report.passed },
@@ -241,7 +361,7 @@ export function createFeatureWorkflow(options: FeatureWorkflowOptions) {
         diffTruncated: diff.length > maxDiffChars,
       };
     },
-    next: 'review',
+    next: variant.review ? 'review' : 'final-check',
   });
 
   const review = step.agent({
@@ -285,9 +405,10 @@ export function createFeatureWorkflow(options: FeatureWorkflowOptions) {
     description: 'Re-check invariants before asking a human',
     validate: async (ctx) => {
       const issues: string[] = [];
-      const report = ctx.require(validate);
-      if (!report.passed) issues.push('The latest required validation did not pass');
-      if (ctx.require(reviewDecision).outcome !== 'approved')
+      if (variant.validation && !ctx.require(validate).passed) {
+        issues.push('The latest required validation did not pass');
+      }
+      if (variant.review && ctx.require(reviewDecision).outcome !== 'approved')
         issues.push('The latest review did not approve');
       const reviewed = ctx.require(snapshot);
       const current = await workspaces.changes(requireWorkspace(ctx).taskId);
@@ -296,11 +417,15 @@ export function createFeatureWorkflow(options: FeatureWorkflowOptions) {
           `The branch moved after review (${reviewed.commit.slice(0, 12)} → ${current.headCommit.slice(0, 12)})`,
         );
       }
-      if (current.summary.uncommitted) issues.push('Uncommitted changes appeared after the review');
+      if (current.summary.uncommitted) {
+        issues.push(
+          `Uncommitted changes appeared after the ${variant.review ? 'review' : 'commit'}`,
+        );
+      }
       if (current.summary.commitsAhead === 0) issues.push('The implementation produced no changes');
       return { passed: issues.length === 0, issues };
     },
-    next: 'final-approval',
+    next: variant.approval ? 'final-approval' : END,
   });
 
   const finalApproval = step.approval({
@@ -385,26 +510,27 @@ export function createFeatureWorkflow(options: FeatureWorkflowOptions) {
     next: 'validate',
   });
 
+  const corrections = variant.validation || variant.review;
+  const steps = [
+    ...(variant.plan ? [plan] : []),
+    implement,
+    ...(variant.validation ? [validate] : []),
+    snapshot,
+    ...(variant.review ? [review, reviewDecision] : []),
+    finalCheck,
+    ...(variant.approval ? [finalApproval] : []),
+    ...(corrections ? [prepareCorrection, correct] : []),
+  ];
   return defineWorkflow({
-    id: FEATURE_WORKFLOW_ID,
-    description: 'Plan, implement, validate, review and correct a feature in an isolated workspace',
+    id: variant.id,
+    description: variant.description,
     input: FeatureInputSchema,
-    output: FeatureResultSchema,
-    steps: [
-      plan,
-      implement,
-      validate,
-      snapshot,
-      review,
-      reviewDecision,
-      finalCheck,
-      finalApproval,
-      prepareCorrection,
-      correct,
-    ],
+    output,
+    steps,
     // plan, implement, final-check, final-approval + per round at most:
     // validate, snapshot, 2× review, 2× decision, prepare, correct.
     maxStepExecutions: 4 + rounds * 8,
+    ...(variant.plan ? {} : { start: 'implement' }),
     result: (ctx) => {
       const workspace = requireWorkspace(ctx);
       const { diff: _diff, diffTruncated: _truncated, ...changes } = ctx.require(snapshot);
@@ -413,12 +539,12 @@ export function createFeatureWorkflow(options: FeatureWorkflowOptions) {
         branch: workspace.branch,
         baseCommit: workspace.baseCommit,
         headCommit: changes.commit,
-        plan: ctx.require(plan),
-        review: ctx.require(review),
-        validation: ctx.require(validate),
+        plan: variant.plan ? ctx.require(plan) : null,
+        review: variant.review ? ctx.require(review) : null,
+        validation: variant.validation ? ctx.require(validate) : null,
         changes,
         corrections: ctx.visits('correct'),
-        approval: ctx.require(finalApproval),
+        approval: variant.approval ? ctx.require(finalApproval) : null,
       };
     },
   });

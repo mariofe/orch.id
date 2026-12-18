@@ -256,6 +256,12 @@ export const ApprovalDecisionSchema = z.object({
   approved: z.boolean(),
   approver: z.string().min(1).optional(),
   comment: z.string().optional(),
+  /**
+   * Not decided now (e.g. no one at a terminal): the run pauses in
+   * `awaiting-approval`, its checkpoint intact, and `resume` asks again.
+   * Only counts together with `approved: false`.
+   */
+  deferred: z.boolean().optional(),
 });
 export type ApprovalDecision = z.output<typeof ApprovalDecisionSchema>;
 

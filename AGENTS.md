@@ -19,8 +19,9 @@ workspaces for isolating task changes, command-based code validation, the
 feature-development workflow (`docs/feature-workflow.md`), centralized context
 management (`src/context/`), persistent project memory (`src/memory/`,
 `docs/project-memory.md`), and durable run checkpoints, resumable tasks and context
-compaction (`src/persistence/`, `docs/task-state.md`). Not yet built: CLI commands
-for workflows, resuming and memory, and a SQLite store.
+compaction (`src/persistence/`, `docs/task-state.md`), and the CLI workflows
+(`init`, `quick`, `fix`, `feature`, `review`, `architect`, `status`, `resume`,
+`cancel`, `diff`, `doctor`) with layered settings. Not yet built: a SQLite store.
 
 ## Commands
 
@@ -46,7 +47,9 @@ src/
     errors.ts       HarnessError base class
     logger.ts       Logger port (redacts secrets at the sink)
     redact.ts       redactSecrets()
-  config/           Zod config schema and loader (harness.config.json)
+  config/           config.ts (global config schema, layered loader), settings.ts (workflow
+                    kinds and roles, WorkflowsSettingsSchema, resolveWorkflowSettings,
+                    durations)
   providers/        Provider adapters (the only provider-specific code)
     claude-code/    Claude Code CLI adapter: args.ts, stream.ts (stream-json parser), provider
     codex/          Codex CLI adapter: args.ts, events.ts (JSONL parser), provider
@@ -67,11 +70,17 @@ src/
                     init.ts (read-only init workflow)
   persistence/      atomic-file.ts (temp+fsync+rename, stale temp cleanup), record-store.ts
                     (RecordStore port, FileRecordStore with checksums and .bak recovery,
-                    FileLeases), run-store.ts (WorkflowRunState, ResumePoint, stores)
+                    FileLeases, lease holders), run-store.ts (WorkflowRunState, ResumePoint,
+                    stores), cancellation.ts (cross-process cancel requests)
   workflows/        workflow.ts (types, END, errors, contract schemas), steps.ts (stepsFor),
                     define.ts (defineWorkflow: static validation)
-    feature/        Feature-development workflow: schemas.ts (plan, review, decision),
-                    prompts.ts, workflow.ts (createFeatureWorkflow), run.ts
+    feature/        Development workflows: schemas.ts (plan, review, decision), prompts.ts,
+                    workflow.ts (one builder; feature, fix and quick variants), run.ts
+                    (runDevelopmentWorkflow, resume), task-state.ts, context.ts
+    review/         Read-only review of existing changes (snapshot → reviewer)
+    architect/      Proposal → critique → revision (all read-only), Markdown output
+    tasks.ts        TaskService: the library API behind the CLI (start, review, architect,
+                    init, resume, cancel, list, find, diff, project checks)
   orchestration/    orchestrator.ts (WorkflowEngine), state-machine.ts (run lifecycle),
                     events.ts, approvals.ts (ApprovalHandler, denyAllApprovals)
   workspace/        git.ts (GitClient, forbidden subcommands), repository.ts (detect, status),
@@ -81,7 +90,11 @@ src/
                     detect.ts (suggestions), authorization.ts (ValidationPlan, trust store),
                     runner.ts (ValidationRunner), output.ts (filtering, diagnostics),
                     workflow.ts (runValidationCommands, feedback helpers)
-  cli/              Commander program, commands, entry point (main.ts)
+  cli/              program.ts (registers commands), main.ts (entry: SIGINT, TTY prompts, exit
+                    codes), shared.ts (CliIO, option helpers, settings layering, approvals,
+                    progress), format.ts (human output), commands/ (run.ts: quick, fix,
+                    feature, review, architect; manage.ts: init, status, resume, cancel,
+                    diff; doctor.ts; providers.ts)
   container.ts      Composition root: the only place concrete classes are chosen
   index.ts          Public library exports
 test/               Vitest tests, mirroring src/
@@ -209,11 +222,49 @@ cli ──► container ──► orchestration ──► workflows, context, pe
 
 ### 6. Configuration
 
-- `harness.config.json` in the working directory, or `--config <path>`. A missing
-  default file means "use defaults"; a missing explicit file is an error.
-- Runtime state (run checkpoints, task state, archives) goes under
-  `persistence.directory` (default `~/.codexclaude-harness/state`), outside
-  repositories. `stateDirectory` is unused.
+- **Global**: `<home>/config.json` (home = `$HARNESS_HOME` or `~/.codexclaude-harness`),
+  then `--config <path>` (must exist). Each file is validated, then the raw JSON is
+  merged (objects deep, arrays replaced) and parsed once. A missing global file means
+  defaults.
+- **No implicit project-level harness config.** `harness.config.json` in the working
+  directory is not loaded on its own, because a repository must not configure the
+  tool that runs agents on it (executables, tool allow-lists, paths).
+- **Workflow settings** (`src/config/settings.ts`) are the only thing a project may
+  set, in `.harness/config.json` → `workflows`. That covers providers per role
+  (ids only), models (`ModelNameSchema`: can never look like a flag), timeouts,
+  `maxCorrections` ≤ 10, `maxRevisions` ≤ 5, and the validation selection.
+  `resolveWorkflowSettings(kind, layers)` layers defaults < config < project <
+  execution (flags). Within a layer, `defaults` < `<kind>`. It records the origin of
+  every value and refuses `validation.run: false` for `fix` and `feature`. Never add
+  a project-settable key that names an executable, a permission, a path or a tool
+  list.
+- Runtime state (run checkpoints, task state, archives, cancel requests) goes under
+  `persistence.directory` (default `<home>/state`), outside repositories.
+  `stateDirectory` is unused.
+
+### 6a. CLI workflows (`src/cli/`, `src/workflows/tasks.ts`)
+
+- Command handlers parse flags, call `resolveSettings` (shared.ts), and call one
+  `TaskService` method. Workflow logic belongs in `TaskService` or the workflows,
+  never in `commands/`.
+- **Approvals at the terminal only.** `terminalApproval` asks when stdin and stderr
+  are TTYs. Otherwise `feature` defers (the run pauses, exit 3) and `init` rejects.
+  `--approve` exists only on `resume`, after the person could inspect the task.
+  Validation trust is asked at the terminal or given by
+  `doctor --trust-validation`, which shows the commands first. Never add a flag that
+  pre-approves on a first run.
+- **Exit codes**: 0 ok, 1 failed, 2 usage, 3 paused for approval, 130 canceled. Use
+  `CliExit` for non-error exits; `HarnessError` codes are printed as
+  `error [CODE]: …`.
+- **Cancel** (`engine.requestCancel`): signal in-process, else write a request the
+  holder polls, else (no live holder) mark the stored run canceled. The workspace is
+  always kept.
+- `review` and `architect` are read-only: every agent step uses `mode: 'read-only'`
+  and a fresh session. The critic never sees earlier critiques (`agent:critic` is
+  excluded), so each critique is independent.
+- Tests: `test/cli/workflows.test.ts` drives the real program against real Git
+  repositories with mock providers registered under the real ids
+  (`createContainer(config, { providers, harnessHome })`).
 
 ### 7. Output conventions
 

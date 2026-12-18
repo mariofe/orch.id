@@ -5,6 +5,8 @@ import path from 'node:path';
 
 import { z } from 'zod';
 
+import { HarnessError } from '../core/errors.js';
+
 import {
   formatCommand,
   ValidationCommandListSchema,
@@ -44,6 +46,7 @@ export class ValidationPlan {
   readonly failFast: boolean;
   /** How it was authorized. */
   readonly authorization: 'code' | 'trust-store' | 'approved';
+  readonly #repositoryRoot: string | undefined;
 
   /** @internal Requires a module-private token; use `fromCode` or `authorizeValidation`. */
   constructor(token: symbol, fields: PlanFields) {
@@ -53,7 +56,43 @@ export class ValidationPlan {
     this.failFast = fields.failFast;
     this.authorization = fields.authorization;
     this.fingerprint = fingerprintCommands(this.commands, fields.repositoryRoot);
+    this.#repositoryRoot = fields.repositoryRoot;
     Object.freeze(this);
+  }
+
+  /**
+   * A narrower plan: some of these already-authorized commands (by id, in
+   * plan order) and/or a different `failFast`. It can only remove commands,
+   * never add or change one, so it keeps this plan's authorization.
+   */
+  select(options: {
+    readonly only?: readonly string[];
+    readonly failFast?: boolean;
+  }): ValidationPlan {
+    const only = options.only;
+    if (only) {
+      const known = new Set(this.commands.map((c) => c.id));
+      const unknown = only.filter((id) => !known.has(id));
+      if (unknown.length > 0) {
+        throw new HarnessError(
+          'UNKNOWN_VALIDATION_COMMAND',
+          `Unknown validation command(s): ${unknown.join(', ')}. Configured: ${[...known].join(', ') || 'none'}`,
+        );
+      }
+      if (only.length === 0) {
+        throw new HarnessError(
+          'UNKNOWN_VALIDATION_COMMAND',
+          'Select at least one validation command',
+        );
+      }
+    }
+    return new ValidationPlan(PLAN_TOKEN, {
+      commands: only ? this.commands.filter((c) => only.includes(c.id)) : this.commands,
+      source: this.source,
+      failFast: options.failFast ?? this.failFast,
+      authorization: this.authorization,
+      ...(this.#repositoryRoot !== undefined && { repositoryRoot: this.#repositoryRoot }),
+    });
   }
 
   /**

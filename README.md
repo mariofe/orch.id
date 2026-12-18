@@ -5,12 +5,11 @@ A reusable orchestration harness that drives external coding agents, initially t
 [Claude Code](https://docs.anthropic.com/en/docs/claude-code), to automate
 software-development workflows across repositories.
 
-> **Status:** early. Working so far: the provider-independent agent layer, the Claude
-> Code and Codex CLI adapters, the `doctor` command, a deterministic workflow
-> engine (run state is in memory only), isolated Git worktrees per task, and
-> command-based validation (type checks, lint, tests, builds), and a complete
-> feature-development workflow (plan → implement → validate → review → correct →
-> human approval); see [docs/feature-workflow.md](docs/feature-workflow.md).
+> **Status:** early, but usable from the command line: five workflows (`quick`, `fix`,
+> `feature`, `review`, `architect`), isolated Git worktrees per task, command-based
+> validation, independent review, reviewed project memory, and durable task state with
+> resume and cancel. See [docs/feature-workflow.md](docs/feature-workflow.md) and
+> [docs/task-state.md](docs/task-state.md).
 
 ## Requirements
 
@@ -22,35 +21,176 @@ software-development workflows across repositories.
 ## Getting started
 
 ```sh
-npm install
-npm run dev -- --help        # run the CLI from source
-npm run dev -- providers     # list registered providers and capabilities
-npm run dev -- doctor        # check both CLIs are installed, compatible and signed in
-npm run build && node dist/cli/main.js providers --json
+npm install && npm run build && npm link   # puts `harness` on your PATH
+# or, from source without linking: npm run dev -- <command>
+
+cd ~/code/my-app
+harness doctor          # providers installed and signed in? project configured?
+harness init            # propose validation commands and project memory, for your review
+git add .harness && git commit -m "Add harness project config"
+harness fix "The date picker shows yesterday for users east of UTC"
 ```
+
+Nothing is merged or pushed for you. Every code-changing task works in its own
+worktree and branch (`harness/<task>`); you inspect it with `harness diff` and merge
+it with Git yourself.
+
+## Commands
+
+| Command                    | What it does                                                                     | Writes code?     |
+| -------------------------- | -------------------------------------------------------------------------------- | ---------------- |
+| `harness init`             | Proposes `.harness/config.json` and project memory; writes only what you approve | `.harness/` only |
+| `harness quick "task"`     | One agent makes a small change and commits it on a task branch                   | worktree         |
+| `harness fix "task"`       | Implement → validate → bounded corrections until validation passes               | worktree         |
+| `harness feature "task"`   | Plan → implement → validate → independent review → corrections → your approval   | worktree         |
+| `harness review [focus]`   | Independent, read-only review of existing changes                                | no               |
+| `harness architect "task"` | Proposal → independent critique → revision, as Markdown                          | no               |
+| `harness status [task]`    | Active and completed tasks, or one task in detail                                | no               |
+| `harness resume <task>`    | Continues an interrupted or paused task from its last checkpoint                 |                  |
+| `harness cancel <task>`    | Stops a running or paused task; keeps its worktree                               | no               |
+| `harness diff <task>`      | A task's changes against its base commit                                         | no               |
+| `harness doctor`           | Provider CLIs, project config, validation trust, role assignments                | no               |
+
+Task ids can be shortened to any unique prefix. Every command has `--help` with
+examples; most have `--json` for scripting.
+
+### Examples
+
+```sh
+# Small, low-ceremony change. No validation unless you ask for it.
+harness quick "Rename the --verbose flag to --debug in src/cli.ts"
+harness quick "Bump the retry limit to 5" --validate --only unit
+
+# Bug fix with up to 2 correction rounds, Claude Code implementing, 30 minutes per step.
+harness fix "Login fails when the email has uppercase letters" \
+  --provider claude-code --max-corrections 2 --timeout 30m
+
+# Full feature. Mix providers per role and pick models.
+harness feature "Add CSV export to the report page" \
+  --agent planner=claude-code --agent implementer=codex --agent reviewer=claude-code \
+  --model reviewer=opus --fail-fast
+
+# Review your uncommitted changes, everything since main, or a task's branch.
+harness review
+harness review --base main "Look closely at error handling" --fail-on-findings
+harness review --task csv-export-20261218-1012
+
+# Architecture proposal with two critique/revision rounds, saved as Markdown.
+harness architect "Split billing into its own service" --max-revisions 2 -o billing.md
+
+# Inspect, then merge yourself.
+harness status
+harness diff csv-export        # unique prefix is enough
+git merge harness/csv-export-20261218-1012-ab12cd
+```
+
+### Approvals, pausing and resuming
+
+- `feature` asks for your approval at the end. In a terminal it asks right away.
+  Without one (CI, a script, output piped), the run **pauses** (exit code 3) and
+  tells you how to continue:
+
+  ```sh
+  harness diff <task>                 # look first
+  harness resume <task> --approve     # approve and finish
+  harness cancel <task>               # or drop it (the worktree is kept)
+  ```
+
+  `--approve` exists only on `resume`, for a task you could inspect first.
+
+- A repository's validation commands run code from that repository, so the
+  harness runs them only after you trust them. It asks in a terminal. Otherwise,
+  review them with `harness doctor` and trust them with
+  `harness doctor --trust-validation`. Trust covers those exact commands; changing
+  any of them asks again.
+- `init` never writes without a yes at the terminal.
+- **Ctrl-C** stops the task safely: agents and commands are terminated, and the
+  worktree and checkpoint are kept. `harness resume <task>` continues it. A second
+  Ctrl-C exits immediately.
+- `harness cancel <task>` works from another terminal too. It asks the running
+  process to stop, waits (`--wait 30s`), and marks paused or orphaned tasks canceled.
+
+Exit codes: `0` success, `1` failure (including validation that never passed, a
+rejected approval, or `review --fail-on-findings` with findings), `2` usage error,
+`3` paused for approval, `130` canceled.
 
 ## Configuration
 
-Optional. The harness reads `harness.config.json` from the current directory, or a
-file passed with `--config <path>`. All keys are optional, and unknown keys are rejected.
+Settings come from four layers. Later layers win, field by field:
+
+1. **Built-in defaults.** Planner, reviewer and architect use `claude-code`;
+   implementer, corrector and critic use `codex`. `fix` and `feature` get 3
+   correction rounds, `quick` gets 0, and `architect` gets 1 revision.
+2. **Global** `~/.codexclaude-harness/config.json` (or `$HARNESS_HOME/config.json`),
+   then a file passed with `--config <path>`. These may set anything below.
+3. **Project** `.harness/config.json` in the repository, `workflows` block only.
+4. **This run's flags**: `--provider`, `--agent role=id`, `--model [role=]name`,
+   `--timeout`, `--max-corrections`, `--max-revisions`, `--validate`, `--only`,
+   `--fail-fast`, `--validation-timeout`.
+
+Within a layer, `workflows.defaults` applies to every workflow, and
+`workflows.<name>` overrides it. Global config example:
 
 ```json
 {
-  "defaultProvider": "claude-code",
-  "logLevel": "info",
   "providers": {
-    "claude-code": { "timeoutMs": 600000, "model": "sonnet", "allowedTools": ["Bash(npm test)"] },
-    "codex": { "timeoutMs": 600000, "skipGitRepoCheck": false }
+    "claude-code": { "model": "sonnet", "timeoutMs": 1800000 },
+    "codex": { "timeoutMs": 1800000 }
   },
-  "persistence": { "backend": "file" },
-  "context": { "compaction": { "contextWindows": { "codex": 272000 } } }
+  "workflows": {
+    "defaults": { "timeouts": { "validation": 1200000, "implementer": 3600000 } },
+    "fix": { "maxCorrections": 2, "agents": { "implementer": "claude-code" } },
+    "feature": { "models": { "reviewer": "opus" }, "validation": { "failFast": true } },
+    "architect": { "maxRevisions": 2 }
+  },
+  "workspaces": { "root": "/Users/me/harness-worktrees" },
+  "context": { "maxTokens": 24000, "compaction": { "contextWindows": { "codex": 272000 } } }
 }
 ```
+
+Timeouts are milliseconds in config files; flags also accept `90s`, `20m` or `1h30m`. Roles:
+`planner`, `implementer`, `reviewer`, `corrector` (feature, fix and quick),
+`architect` and `critic` (architect), and the `validation` step's timeout.
+
+Project config (`.harness/config.json`, committed with the code):
+
+```json
+{
+  "validation": {
+    "commands": [
+      { "id": "typecheck", "kind": "typecheck", "run": ["npm", "run", "typecheck"] },
+      { "id": "unit", "kind": "unit-test", "run": ["npm", "test"] }
+    ]
+  },
+  "workflows": {
+    "defaults": { "agents": { "reviewer": "codex" } },
+    "fix": { "maxCorrections": 1, "validation": { "only": ["unit"] } }
+  }
+}
+```
+
+A project can only choose among the providers you have, and set models, limits and
+which validation commands run. It can't set executables, permissions, tool lists or
+paths, and it can't turn validation off for `fix` or `feature`. Validation commands are
+read from the task's **base commit**, so an agent editing `.harness/config.json` in its
+worktree changes nothing. Workflow settings are read from your checkout, which agents
+never write to. `harness doctor` shows the effective provider for each role, and every
+run prints its settings, marking those that come from the project or from flags.
+
+The harness no longer reads a `harness.config.json` from the current directory on
+its own. A repository you are working in shouldn't configure the tool that runs
+agents on it. Pass such a file with `--config` if you want it.
 
 Permissions, session handling, structured output, error codes and known limitations
 of each CLI are covered in [docs/providers.md](./docs/providers.md).
 
-## Workflows
+## Using it as a library
+
+Everything the CLI does goes through `container.taskService` (`start`, `review`,
+`architect`, `init`, `resume`, `cancel`, `list`, `diff`), and you can build your
+own workflows with the same engine:
+
+### Custom workflows
 
 Workflows are typed and deterministic. Agents produce validated structured output,
 and code decides what happens next:
@@ -142,7 +282,7 @@ await workspaces.remove(ws.taskId, { approve: async (req) => askUser(req) });
 - Worktrees isolate changes. They are **not** a security sandbox: the agent's
   permission mode is what limits it.
 
-Config (`harness.config.json`):
+Config (global `config.json`):
 
 ```json
 { "workspaces": { "root": "/path/outside/repos", "branchPrefix": "harness/" } }
@@ -295,7 +435,7 @@ requirements stay outside that summary. See [docs/task-state.md](docs/task-state
 ```
 src/
   core/            agent abstraction, errors, logger (provider-independent)
-  config/          Zod-validated configuration
+  config/          Zod-validated configuration and layered workflow settings
   providers/       Claude Code and Codex adapters + registry
   infrastructure/  subprocess execution (execa)
   context/         context assembly: roles, budgets, sanitizing, manifests
@@ -305,7 +445,8 @@ src/
   workspace/       Git worktree per task: create, inspect, diff, merge, clean up
   validation/      authorized validation commands, runner, output filtering
   orchestration/   workflow engine and run state machine
-  cli/             Commander CLI
+  workflows/       also: feature/ (quick, fix, feature), review/, architect/, tasks.ts
+  cli/             Commander CLI: commands/, shared options, output formatting
   container.ts     composition root (dependency injection)
 ```
 

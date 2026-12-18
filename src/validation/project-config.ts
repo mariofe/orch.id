@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { z } from 'zod';
 
+import { WorkflowsSettingsSchema } from '../config/settings.js';
 import { HarnessError } from '../core/errors.js';
 import type { GitClient } from '../workspace/git.js';
 import { ValidationCommandListSchema, type ValidationCommand } from './commands.js';
@@ -17,6 +18,13 @@ export const PROJECT_CONFIG_PATH = '.harness/config.json';
  */
 export const ProjectConfigSchema = z.strictObject({
   $schema: z.string().optional(),
+  /**
+   * Per-project workflow settings (providers per role, models, timeouts,
+   * limits, validation selection). Read from the working tree; they layer
+   * over the user's config and under command-line flags. They cannot name
+   * executables, permissions or paths.
+   */
+  workflows: WorkflowsSettingsSchema.optional(),
   validation: z
     .strictObject({
       commands: ValidationCommandListSchema.default([]),

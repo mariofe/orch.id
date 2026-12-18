@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { z } from 'zod';
@@ -575,7 +575,10 @@ export class WorkspaceManager implements WorkspaceLifecycle {
   /** Guards against acting on the wrong directory (e.g. the user's main checkout). */
   async #assertWorktree(workspace: WorkspaceRecord): Promise<void> {
     const info = await this.detect(workspace.path);
-    if (info.root !== path.resolve(workspace.path) || info.branch !== workspace.branch) {
+    // Git reports canonical paths; the workspace root may be reached through a
+    // symlink (e.g. macOS /var -> /private/var, or a symlinked home).
+    const [actual, expected] = await Promise.all([realpath(info.root), realpath(workspace.path)]);
+    if (actual !== expected || info.branch !== workspace.branch) {
       throw new WorkspaceError(
         'WORKTREE_MISMATCH',
         `${workspace.path} is not the worktree of branch ${workspace.branch}; refusing to touch it`,

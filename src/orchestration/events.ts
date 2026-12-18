@@ -10,6 +10,11 @@ import type { WorkflowRunStatus } from './state-machine.js';
 
 export type WorkflowEventPayload =
   | {
+      readonly type: 'run-paused';
+      /** Approval step waiting for a decision. */
+      readonly stepId: string;
+    }
+  | {
       readonly type: 'run-resumed';
       /** Step execution continues at. */
       readonly stepId: string;

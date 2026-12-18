@@ -1,14 +1,21 @@
-import { CompactionConfigSchema } from '../context/compaction.js';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { z } from 'zod';
 
+import { CompactionConfigSchema } from '../context/compaction.js';
 import { AGENT_ROLES, CONTEXT_CATEGORIES } from '../context/types.js';
 
 import { ConfigError } from '../core/errors.js';
+import {
+  defaultHarnessHome,
+  mergeJson,
+  ModelNameSchema,
+  WorkflowsSettingsSchema,
+} from './settings.js';
 
-export const DEFAULT_CONFIG_FILE = 'harness.config.json';
+/** Name of the global config file in the harness home. */
+export const GLOBAL_CONFIG_FILE = 'config.json';
 
 const providerBase = {
   /** Executable to invoke; defaults to the provider's standard binary on PATH. */
@@ -20,7 +27,7 @@ const providerBase = {
     .positive()
     .default(10 * 60_000),
   /** Model used when a request names none; the CLI's own default otherwise. */
-  model: z.string().min(1).optional(),
+  model: ModelNameSchema.optional(),
 };
 
 const ClaudeCodeConfigSchema = z.strictObject({
@@ -126,29 +133,12 @@ export const HarnessConfigSchema = z.strictObject({
       maxTaskRecordsInContext: z.number().int().min(0).max(50).default(5),
     })
     .prefault({}),
-  featureWorkflow: z
-    .strictObject({
-      /** Provider id per role. */
-      agents: z
-        .strictObject({
-          planner: z.string().min(1).default('claude-code'),
-          implementer: z.string().min(1).default('codex'),
-          reviewer: z.string().min(1).default('claude-code'),
-          corrector: z.string().min(1).default('codex'),
-        })
-        .prefault({}),
-      /** Model per role (provider default when unset). */
-      models: z
-        .strictObject({
-          planner: z.string().min(1).optional(),
-          implementer: z.string().min(1).optional(),
-          reviewer: z.string().min(1).optional(),
-          corrector: z.string().min(1).optional(),
-        })
-        .prefault({}),
-      maxCorrections: z.number().int().min(0).max(10).default(3),
-    })
-    .prefault({}),
+  /**
+   * Workflow settings (providers per role, models, timeouts, limits,
+   * validation selection). Projects and command-line flags layer over these;
+   * see `src/config/settings.ts`.
+   */
+  workflows: WorkflowsSettingsSchema.default({}),
   providers: z
     .strictObject({
       'claude-code': ClaudeCodeConfigSchema.prefault({}),
@@ -173,41 +163,80 @@ export function parseConfig(input: unknown, source = 'configuration'): HarnessCo
 }
 
 export interface LoadConfigOptions {
-  /** Explicit config file. When set, the file must exist. */
+  /** Explicit config file (`--config`), layered over the global one. It must exist. */
   readonly configPath?: string;
-  /** Directory searched for `harness.config.json` when no path is given. */
+  /** Resolves a relative `configPath`. Default: the process's working directory. */
   readonly cwd?: string;
+  /** Harness home holding the global `config.json`. Default: `defaultHarnessHome()`. */
+  readonly home?: string;
   readonly readTextFile?: (filePath: string) => Promise<string>;
 }
 
-/**
- * Loads configuration from disk. Without an explicit path, a missing default
- * config file is not an error: built-in defaults are used instead.
- */
-export async function loadConfig(options: LoadConfigOptions = {}): Promise<HarnessConfig> {
-  const readTextFile = options.readTextFile ?? ((p: string) => readFile(p, 'utf8'));
-  const filePath = path.resolve(
-    options.cwd ?? process.cwd(),
-    options.configPath ?? DEFAULT_CONFIG_FILE,
-  );
+export interface LoadedConfig {
+  readonly config: HarnessConfig;
+  /** Files that were read, lowest precedence first. */
+  readonly files: readonly string[];
+  /** The global config path, whether or not it exists. */
+  readonly globalPath: string;
+}
 
+/**
+ * Loads the user's configuration: `<home>/config.json` (global, optional),
+ * then `--config <file>` (required to exist) over it. Both are the user's
+ * own files and may set anything. A `harness.config.json` lying in the
+ * working directory is NOT loaded automatically: it may come from a cloned
+ * repository, and executables or permissions must never come from there.
+ * Per-project workflow settings go in the repository's `.harness/config.json`
+ * (`workflows`), which can only choose providers, models and limits.
+ */
+export async function loadConfigWithSources(
+  options: LoadConfigOptions = {},
+): Promise<LoadedConfig> {
+  const readTextFile = options.readTextFile ?? ((p: string) => readFile(p, 'utf8'));
+  const globalPath = path.join(options.home ?? defaultHarnessHome(), GLOBAL_CONFIG_FILE);
+  const files: string[] = [];
+  let merged: unknown = {};
+  const global = await readJson(globalPath, readTextFile, false);
+  if (global !== undefined) {
+    parseConfig(global, `global config ${globalPath}`);
+    merged = mergeJson(merged, global);
+    files.push(globalPath);
+  }
+  if (options.configPath !== undefined) {
+    const explicit = path.resolve(options.cwd ?? process.cwd(), options.configPath);
+    const json = await readJson(explicit, readTextFile, true);
+    parseConfig(json, `config file ${explicit}`);
+    merged = mergeJson(merged, json);
+    files.push(explicit);
+  }
+  return {
+    config: parseConfig(merged, `configuration (${files.join(' + ') || 'defaults'})`),
+    files,
+    globalPath,
+  };
+}
+
+export async function loadConfig(options: LoadConfigOptions = {}): Promise<HarnessConfig> {
+  return (await loadConfigWithSources(options)).config;
+}
+
+async function readJson(
+  filePath: string,
+  readTextFile: (filePath: string) => Promise<string>,
+  required: boolean,
+): Promise<unknown> {
   let raw: string;
   try {
     raw = await readTextFile(filePath);
   } catch (error) {
-    if (options.configPath === undefined && isFileNotFound(error)) {
-      return parseConfig({});
-    }
+    if (!required && isFileNotFound(error)) return undefined;
     throw new ConfigError(`Cannot read config file ${filePath}`, { cause: error });
   }
-
-  let json: unknown;
   try {
-    json = JSON.parse(raw);
+    return JSON.parse(raw);
   } catch (error) {
     throw new ConfigError(`Config file ${filePath} is not valid JSON`, { cause: error });
   }
-  return parseConfig(json, `config file ${filePath}`);
 }
 
 function isFileNotFound(error: unknown): boolean {

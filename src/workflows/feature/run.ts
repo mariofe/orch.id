@@ -29,8 +29,12 @@ import {
   type FeatureTaskOptions,
   type FeatureTaskState,
 } from './task-state.js';
+import { resolveWorkflowSettings } from '../../config/settings.js';
 import {
   createFeatureWorkflow,
+  createFixWorkflow,
+  createQuickWorkflow,
+  type DevelopmentResult,
   type FeatureRole,
   type FeatureWorkflowOptions,
   type FeatureWorkspacePort,
@@ -113,15 +117,24 @@ export interface FeatureRunDependencies {
   readonly archive?: RecordStore<ArchivedOutput>;
 }
 
-export interface FeatureRunOptions {
+export type DevelopmentKind = 'feature' | 'fix' | 'quick';
+
+export interface DevelopmentRunOptions {
+  /** Default `feature`. */
+  readonly kind?: DevelopmentKind;
   readonly repository: string;
   /** Explicit base commit-ish for the worktree (and for reading validation config). */
   readonly base: string;
   readonly requirements: string;
   readonly title?: string;
-  /** From `prepareFeatureValidation` (or `ValidationPlan.fromCode`). */
-  readonly validationPlan: ValidationPlan;
-  /** Decides the final human approval. Without it the run ends rejected. */
+  /**
+   * From `prepareFeatureValidation` (or `ValidationPlan.fromCode`). Required
+   * for `feature` and `fix`; for `quick` it turns validation on.
+   */
+  readonly validationPlan?: ValidationPlan;
+  /** Recorded so a resume narrows the re-prepared plan the same way. */
+  readonly validationSelection?: { only: string[] | null; failFast: boolean | null };
+  /** Decides the final human approval (feature). Without it the run ends rejected. */
   readonly approve?: ApprovalHandler;
   readonly agents?: Partial<Record<FeatureRole, string>>;
   readonly models?: Partial<Record<FeatureRole, string>>;
@@ -136,6 +149,10 @@ export interface FeatureRunOptions {
     'timeouts' | 'maxDiffChars' | 'commitAuthor' | 'continueImplementationSession'
   >;
 }
+
+export type FeatureRunOptions = Omit<DevelopmentRunOptions, 'kind' | 'validationPlan'> & {
+  readonly validationPlan: ValidationPlan;
+};
 
 /** A ContextBuilder with the configured budgets (defaults without config). */
 export function contextBuilderFromConfig(config?: HarnessConfig): ContextBuilder {
@@ -152,16 +169,44 @@ export async function runFeatureWorkflow(
   deps: FeatureRunDependencies,
   options: FeatureRunOptions,
 ): Promise<WorkflowRunResult<FeatureResult>> {
-  const defaults = deps.config?.featureWorkflow;
+  return (await runDevelopmentWorkflow(deps, {
+    ...options,
+    kind: 'feature',
+  })) as WorkflowRunResult<FeatureResult>;
+}
+
+/**
+ * Runs `feature`, `fix` or `quick` in a new isolated workspace. Settings not
+ * given fall back to `config.workflows` (then built-in defaults). With
+ * `deps.tasks` and `deps.archive`, the task's state is kept at every
+ * checkpoint and the task can be resumed.
+ */
+export async function runDevelopmentWorkflow(
+  deps: FeatureRunDependencies,
+  options: DevelopmentRunOptions,
+): Promise<WorkflowRunResult<FeatureResult | DevelopmentResult>> {
+  const kind = options.kind ?? 'feature';
+  if (kind !== 'quick' && !options.validationPlan) {
+    throw new FeatureWorkflowError('NO_VALIDATION_CONFIGURED', `"${kind}" needs a validation plan`);
+  }
+  const defaults = resolveWorkflowSettings(kind, [
+    { name: 'config', settings: deps.config?.workflows },
+  ]);
+  const timeouts = { ...pick(defaults.timeouts), ...options.workflowOptions?.timeouts };
   const taskOptions: FeatureTaskOptions = {
+    workflow: kind,
     repository: options.repository,
     base: options.base,
-    agents: definedOnly({ ...defaults?.agents, ...options.agents }),
-    models: definedOnly({ ...defaults?.models, ...options.models }),
-    maxCorrections: options.maxCorrections ?? defaults?.maxCorrections ?? 3,
+    agents: { ...pick(defaults.agents), ...definedOnly(options.agents ?? {}) },
+    models: { ...pick(defaults.models), ...definedOnly(options.models ?? {}) },
+    maxCorrections: options.maxCorrections ?? defaults.maxCorrections,
+    maxRevisions: 0,
+    timeouts,
     cleanup: options.cleanup ?? 'keep',
     continueImplementationSession: options.workflowOptions?.continueImplementationSession ?? true,
-    validationFingerprint: options.validationPlan.fingerprint,
+    validationFingerprint: options.validationPlan?.fingerprint ?? null,
+    validationSelection: options.validationSelection ?? null,
+    reviewTarget: null,
   };
   const workflow = buildWorkflow(deps, taskOptions, options);
   const recorder =
@@ -194,25 +239,29 @@ export interface FeatureResumeOptions {
   readonly taskId: string;
   /**
    * Must authorize the same commands as the original run (same fingerprint):
-   * re-prepare it with `prepareFeatureValidation`. Authorization is never
-   * read back from stored state.
+   * re-prepare it with `prepareFeatureValidation` (and the stored
+   * `validationSelection`). Authorization is never read back from stored
+   * state. Not needed for a task that ran without validation.
    */
-  readonly validationPlan: ValidationPlan;
+  readonly validationPlan?: ValidationPlan;
   readonly approve?: ApprovalHandler;
   readonly signal?: AbortSignal;
   readonly onEvent?: WorkflowEventListener;
-  readonly workflowOptions?: FeatureRunOptions['workflowOptions'];
+  readonly workflowOptions?: Omit<
+    NonNullable<DevelopmentRunOptions['workflowOptions']>,
+    'timeouts'
+  >;
 }
 
 /**
- * Continues an interrupted feature task from its last checkpoint: the same
- * worktree, the stored step outputs and sessions; completed stages are not
- * repeated. Needs the task store (`deps.tasks`).
+ * Continues an interrupted feature, fix or quick task from its last
+ * checkpoint: the same worktree, settings, step outputs and sessions;
+ * completed stages are not repeated. Needs the task store (`deps.tasks`).
  */
 export async function resumeFeatureWorkflow(
   deps: FeatureRunDependencies,
   options: FeatureResumeOptions,
-): Promise<WorkflowRunResult<FeatureResult>> {
+): Promise<WorkflowRunResult<FeatureResult | DevelopmentResult>> {
   if (!deps.tasks || !deps.archive) {
     throw new FeatureWorkflowError('TASK_NOT_FOUND', 'No task store is configured');
   }
@@ -221,15 +270,25 @@ export async function resumeFeatureWorkflow(
     throw new FeatureWorkflowError('TASK_NOT_FOUND', `No stored task "${options.taskId}"`);
   }
   const task = record.data;
-  if (options.validationPlan.fingerprint !== task.options.validationFingerprint) {
+  if (task.options.workflow === 'review' || task.options.workflow === 'architect') {
+    throw new FeatureWorkflowError(
+      'TASK_NOT_FOUND',
+      `Task "${options.taskId}" is a ${task.options.workflow} task, not a development task`,
+    );
+  }
+  const expected = task.options.validationFingerprint;
+  const actual = options.validationPlan?.fingerprint ?? null;
+  if (expected !== actual) {
     throw new FeatureWorkflowError(
       'VALIDATION_NOT_AUTHORIZED',
-      'The validation plan differs from the one the task started with; resuming would change what validates it',
-      { expected: task.options.validationFingerprint, actual: options.validationPlan.fingerprint },
+      expected === null
+        ? 'The task ran without validation; resume it without a validation plan'
+        : 'The validation plan differs from the one the task started with; resuming would change what validates it',
+      { expected, actual },
     );
   }
   const workflow = buildWorkflow(deps, task.options, {
-    validationPlan: options.validationPlan,
+    ...(options.validationPlan && { validationPlan: options.validationPlan }),
     ...(options.workflowOptions && { workflowOptions: options.workflowOptions }),
   });
   const recorder = new FeatureTaskRecorder(deps.tasks, deps.archive, task.options);
@@ -246,16 +305,20 @@ export async function resumeFeatureWorkflow(
 function buildWorkflow(
   deps: FeatureRunDependencies,
   task: FeatureTaskOptions,
-  options: Pick<FeatureRunOptions, 'validationPlan' | 'workflowOptions'>,
+  options: {
+    readonly validationPlan?: ValidationPlan;
+    readonly workflowOptions?: DevelopmentRunOptions['workflowOptions'];
+  },
 ) {
   const registry = deps.engine.agents;
-  return createFeatureWorkflow({
+  const common = {
     workspaces: deps.workspaces,
-    validation: { runner: deps.validation, plan: options.validationPlan },
-    agents: task.agents,
-    models: task.models,
+    agents: task.agents as Partial<Record<FeatureRole, string>>,
+    models: task.models as Partial<Record<FeatureRole, string>>,
     maxCorrections: task.maxCorrections,
     ...options.workflowOptions,
+    // Stored timeouts: a resumed run keeps the limits it started with.
+    timeouts: task.timeouts as Partial<Record<FeatureRole | 'validation', number>>,
     continueImplementationSession: task.continueImplementationSession,
     context: {
       builder: deps.contextBuilder ?? contextBuilderFromConfig(deps.config),
@@ -266,7 +329,42 @@ function buildWorkflow(
       compaction: deps.config?.context.compaction ?? CompactionConfigSchema.parse({}),
       capabilities: (id: string) => registry.find(id)?.capabilities,
     },
-  });
+  };
+  const validation = options.validationPlan && {
+    runner: deps.validation,
+    plan: options.validationPlan,
+  };
+  switch (task.workflow) {
+    case 'quick':
+      return createQuickWorkflow({ ...common, ...(validation && { validation }) });
+    case 'fix':
+    case 'feature': {
+      if (!validation) {
+        throw new FeatureWorkflowError(
+          'NO_VALIDATION_CONFIGURED',
+          `"${task.workflow}" needs a validation plan`,
+        );
+      }
+      return task.workflow === 'fix'
+        ? createFixWorkflow({ ...common, validation })
+        : createFeatureWorkflow({ ...common, validation });
+    }
+    case 'review':
+    case 'architect':
+      throw new FeatureWorkflowError(
+        'TASK_NOT_FOUND',
+        `Not a development workflow: ${task.workflow}`,
+      );
+  }
+}
+
+/** Drops undefined values (exactOptionalPropertyTypes-friendly copies). */
+function pick<K extends string, V>(record: Partial<Record<K, V>>): Partial<Record<K, V>> {
+  const result: Partial<Record<K, V>> = {};
+  for (const [key, value] of Object.entries(record) as [K, V | undefined][]) {
+    if (value !== undefined) result[key] = value;
+  }
+  return result;
 }
 
 function definedOnly(

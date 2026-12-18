@@ -124,30 +124,55 @@ if (result.status === 'succeeded') {
 }
 ```
 
-`askYesNo` is your own prompt (readline, a UI, a chat integration). There's no CLI
-command for this workflow yet.
+`askYesNo` is your own prompt (readline, a UI, a chat integration). From the command
+line, `harness feature "…"` does all of this (see the README). An approval handler
+can also return `{ approved: false, deferred: true }`. The run then pauses at the
+gate with status `awaiting-approval`, records no decision, and continues on
+`resume`. The CLI does this when there is no terminal.
+
+## Variants: quick and fix
+
+`createQuickWorkflow` and `createFixWorkflow` (`harness quick`, `harness fix`) are
+the same builder with steps left out. They keep every invariant that applies:
+
+| Workflow  | Plan | Validation              | Review | Corrections | Final approval |
+| --------- | ---- | ----------------------- | ------ | ----------- | -------------- |
+| `feature` | yes  | required                | yes    | default 3   | yes            |
+| `fix`     | no   | required                | no     | default 3   | no             |
+| `quick`   | no   | optional (`--validate`) | no     | default 0   | no             |
+
+`fix` and `quick` succeed only if `final-check` passes: the branch must be the
+snapshotted commit, with nothing uncommitted, and validation (when it ran) must
+have passed. `runDevelopmentWorkflow(deps, { kind, … })` runs any of the three, and
+`resumeFeatureWorkflow` resumes them.
 
 ## Configuration
 
-In `harness.config.json`:
+Settings are layered: global config, then the project's `.harness/config.json`, then
+the run's flags or options (see "Configuration" in the README). For example, in
+either config file:
 
 ```json
 {
-  "featureWorkflow": {
-    "agents": {
-      "planner": "claude-code",
-      "implementer": "codex",
-      "reviewer": "claude-code",
-      "corrector": "codex"
-    },
-    "models": { "reviewer": "opus" },
-    "maxCorrections": 3
+  "workflows": {
+    "feature": {
+      "agents": {
+        "planner": "claude-code",
+        "implementer": "codex",
+        "reviewer": "claude-code",
+        "corrector": "codex"
+      },
+      "models": { "reviewer": "opus" },
+      "maxCorrections": 3,
+      "validation": { "only": ["typecheck", "unit"], "failFast": true }
+    }
   }
 }
 ```
 
-Per run, `agents`, `models` and `maxCorrections` options override the config.
-`workflowOptions` sets step timeouts (defaults: planner 15 min, implementer 45 min,
+Per run, `agents`, `models` and `maxCorrections` options override the config, and
+`validationSelection` picks commands from the authorized plan without re-authorizing.
+`workflowOptions` (or the `timeouts` setting) sets step timeouts (defaults: planner 15 min, implementer 45 min,
 reviewer 15 min, corrector 30 min, validation 60 min), the diff size given to the
 reviewer (60 000 characters) and the commit author.
 

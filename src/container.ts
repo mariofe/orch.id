@@ -1,4 +1,3 @@
-import os from 'node:os';
 import path from 'node:path';
 
 import type { HarnessConfig } from './config/config.js';
@@ -38,6 +37,13 @@ import {
   type ArchivedOutput,
   type FeatureTaskState,
 } from './workflows/feature/task-state.js';
+import { defaultHarnessHome } from './config/settings.js';
+import type { AgentProvider } from './core/agent/provider.js';
+import {
+  FileCancellationRequests,
+  InMemoryCancellationRequests,
+} from './persistence/cancellation.js';
+import { TaskService } from './workflows/tasks.js';
 import { WorkspaceManager } from './workspace/manager.js';
 
 /**
@@ -46,6 +52,10 @@ import { WorkspaceManager } from './workspace/manager.js';
  */
 export interface Container {
   readonly config: HarnessConfig;
+  /** Data directory outside repositories (global config, state, worktrees, logs). */
+  readonly home: string;
+  /** Start, resume, cancel, list and inspect tasks. */
+  readonly taskService: TaskService;
   readonly logger: Logger;
   readonly processRunner: ProcessRunner;
   readonly agents: AgentRegistry;
@@ -68,6 +78,8 @@ export interface Container {
 export interface ContainerOverrides {
   readonly logger?: Logger;
   readonly processRunner?: ProcessRunner;
+  /** Replaces the built-in providers (tests register mock providers under the real ids). */
+  readonly providers?: readonly AgentProvider[];
   readonly runStore?: WorkflowRunStore;
   readonly tasks?: RecordStore<FeatureTaskState>;
   readonly archive?: RecordStore<ArchivedOutput>;
@@ -92,24 +104,26 @@ export function createContainer(
   const claude = config.providers['claude-code'];
   const codex = config.providers.codex;
 
-  const agents = new AgentRegistry([
-    new ClaudeCodeProvider({
-      processRunner,
-      defaultTimeoutMs: claude.timeoutMs,
-      allowedTools: claude.allowedTools,
-      ...(claude.executable !== undefined && { executable: claude.executable }),
-      ...(claude.model !== undefined && { defaultModel: claude.model }),
-    }),
-    new CodexProvider({
-      processRunner,
-      defaultTimeoutMs: codex.timeoutMs,
-      skipGitRepoCheck: codex.skipGitRepoCheck,
-      ...(codex.executable !== undefined && { executable: codex.executable }),
-      ...(codex.model !== undefined && { defaultModel: codex.model }),
-    }),
-  ]);
+  const agents = new AgentRegistry(
+    overrides.providers ?? [
+      new ClaudeCodeProvider({
+        processRunner,
+        defaultTimeoutMs: claude.timeoutMs,
+        allowedTools: claude.allowedTools,
+        ...(claude.executable !== undefined && { executable: claude.executable }),
+        ...(claude.model !== undefined && { defaultModel: claude.model }),
+      }),
+      new CodexProvider({
+        processRunner,
+        defaultTimeoutMs: codex.timeoutMs,
+        skipGitRepoCheck: codex.skipGitRepoCheck,
+        ...(codex.executable !== undefined && { executable: codex.executable }),
+        ...(codex.model !== undefined && { defaultModel: codex.model }),
+      }),
+    ],
+  );
 
-  const home = overrides.harnessHome ?? path.join(os.homedir(), '.codexclaude-harness');
+  const home = overrides.harnessHome ?? defaultHarnessHome();
   const git = new GitClient(processRunner, { executable: config.workspaces.gitExecutable });
   const workspaces = new WorkspaceManager({
     git,
@@ -172,17 +186,37 @@ export function createContainer(
           onIssue,
         })
       : new InMemoryRecordStore<ArchivedOutput>());
+  const cancellations = durable
+    ? new FileCancellationRequests(path.join(stateDir, 'cancel'))
+    : new InMemoryCancellationRequests();
   const workflows = new WorkflowEngine({
     agents,
     store: runStore,
+    cancellations,
     defaultAgent: config.defaultProvider,
     logger,
     workspaces,
     ...(overrides.approvals && { approvals: overrides.approvals }),
   });
 
+  const taskService = new TaskService({
+    engine: workflows,
+    workspaces,
+    validation,
+    validationTrust,
+    git,
+    config,
+    tasks,
+    archive,
+    knowledge,
+    memory,
+    createContextBuilder,
+  });
+
   return {
     config,
+    home,
+    taskService,
     logger,
     processRunner,
     agents,

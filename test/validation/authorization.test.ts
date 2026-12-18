@@ -177,3 +177,40 @@ describe('FileValidationTrustStore', () => {
     expect(await store.isTrusted('sha256:1')).toBe(false);
   });
 });
+
+describe('ValidationPlan.select', () => {
+  const commands = [
+    { id: 'lint', kind: 'lint' as const, run: ['npm', 'run', 'lint'] },
+    { id: 'unit', kind: 'unit-test' as const, run: ['npm', 'test'] },
+  ];
+
+  it('narrows a plan without changing its authorization', async () => {
+    const trustStore = new InMemoryValidationTrustStore();
+    const result = await authorizeValidation({
+      repositoryRoot: '/repo',
+      commands,
+      source: 'project-config',
+      trustStore,
+      approve: () => true,
+    });
+    if (!result.authorized) throw new Error('not authorized');
+    const narrowed = result.plan.select({ only: ['unit'], failFast: true });
+    expect(narrowed.commands.map((c) => c.id)).toEqual(['unit']);
+    expect(narrowed.failFast).toBe(true);
+    expect(narrowed.authorization).toBe('approved');
+    expect(narrowed.source).toBe('project-config');
+    expect(Object.isFrozen(narrowed.commands)).toBe(true);
+    expect(result.plan.select({}).commands).toHaveLength(2);
+  });
+
+  it('rejects unknown ids and empty selections', () => {
+    const plan = ValidationPlan.fromCode(commands);
+    expect(() => plan.select({ only: ['e2e'] })).toThrow(
+      expect.objectContaining({
+        code: 'UNKNOWN_VALIDATION_COMMAND',
+        message: expect.stringMatching(/e2e.*Configured: lint, unit/),
+      }),
+    );
+    expect(() => plan.select({ only: [] })).toThrow(/at least one/);
+  });
+});

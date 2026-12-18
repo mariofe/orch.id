@@ -584,7 +584,7 @@ describe('feature-development workflow (end to end, mock agents, real git and va
   it('respects a configured maxCorrections (0 = no correction attempts)', async () => {
     const { result, of } = await run(
       { implement: writeGreet(BUGGY) },
-      { config: { featureWorkflow: { maxCorrections: 0 } } },
+      { config: { workflows: { feature: { maxCorrections: 0 } } } },
     );
     expect(result).toMatchObject({ status: 'failed', error: { code: 'STEP_LIMIT_EXCEEDED' } });
     expect(of('corrector')).toHaveLength(0);
@@ -684,12 +684,14 @@ describe('feature-development workflow (end to end, mock agents, real git and va
       { implement: writeGreet(BUGGY), corrections: [writeGreet(GOOD)] },
       {
         config: {
-          featureWorkflow: {
-            agents: {
-              planner: 'codex',
-              implementer: 'claude-code',
-              reviewer: 'codex',
-              corrector: 'codex',
+          workflows: {
+            feature: {
+              agents: {
+                planner: 'codex',
+                implementer: 'claude-code',
+                reviewer: 'codex',
+                corrector: 'codex',
+              },
             },
           },
         },

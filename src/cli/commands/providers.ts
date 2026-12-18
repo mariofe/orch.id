@@ -1,12 +1,6 @@
 import type { Command } from 'commander';
 
-import type { Container } from '../../container.js';
-import type { CliIO } from '../program.js';
-
-export interface CommandContext {
-  readonly io: CliIO;
-  readonly getContainer: () => Promise<Container>;
-}
+import type { CommandContext } from '../shared.js';
 
 export function registerProvidersCommand(program: Command, ctx: CommandContext): void {
   program

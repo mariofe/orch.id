@@ -12,11 +12,11 @@ import { ApprovalDecisionSchema } from '../workflow.js';
  */
 
 /** Non-empty text of at most `max` characters. */
-const text = (max: number) =>
+export const text = (max: number) =>
   z.string().refine((s) => s.trim().length > 0 && s.length <= max, {
     error: `must be non-empty and at most ${String(max)} characters`,
   });
-const shortText = (max: number) =>
+export const shortText = (max: number) =>
   z.string().refine((s) => s.length <= max, { error: `at most ${String(max)} characters` });
 
 export const ACCEPTANCE_CRITERION_ID = /^AC-[1-9][0-9]?$/;
