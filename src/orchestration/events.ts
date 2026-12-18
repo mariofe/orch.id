@@ -10,6 +10,13 @@ import type { WorkflowRunStatus } from './state-machine.js';
 
 export type WorkflowEventPayload =
   | {
+      readonly type: 'run-resumed';
+      /** Step execution continues at. */
+      readonly stepId: string;
+      /** The step had started before the interruption and runs again. */
+      readonly started: boolean;
+    }
+  | {
       readonly type: 'run-status';
       readonly from: WorkflowRunStatus;
       readonly to: WorkflowRunStatus;

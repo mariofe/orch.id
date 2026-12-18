@@ -17,13 +17,24 @@ import { WorkflowEngine } from '../../../src/orchestration/orchestrator.js';
 import { MockAgentProvider, type MockReply } from '../../../src/providers/mock/mock-provider.js';
 import {
   InMemoryValidationTrustStore,
-  type ValidationPlan,
+  ValidationPlan,
 } from '../../../src/validation/authorization.js';
 import { ValidationRunner } from '../../../src/validation/runner.js';
 import {
   prepareFeatureValidation,
+  resumeFeatureWorkflow,
   runFeatureWorkflow,
 } from '../../../src/workflows/feature/run.js';
+import {
+  ArchivedOutputSchema,
+  FeatureTaskStateSchema,
+} from '../../../src/workflows/feature/task-state.js';
+import { FileRecordStore } from '../../../src/persistence/record-store.js';
+import {
+  FileWorkflowRunStore,
+  type WorkflowRunState,
+  type WorkflowRunStore,
+} from '../../../src/persistence/run-store.js';
 import type { Review } from '../../../src/workflows/feature/schemas.js';
 import { useGitSandbox, type TestRepo } from '../../workspace/git-repo.js';
 import { APPROVE, PLAN, REQUEST_CHANGES } from './fixtures.js';
@@ -345,7 +356,7 @@ describe('feature-development workflow (end to end, mock agents, real git and va
     // Implementer starts the implementation session lineage.
     expect(manifest('implement').session).toEqual({
       mode: 'fresh',
-      key: `${result.runId}:implementation`,
+      key: `${result.runId}:implementation:0`,
     });
     expect(included('implement')).toEqual(
       expect.arrayContaining(['plan:acceptance-criteria', 'plan:approach']),
@@ -353,7 +364,10 @@ describe('feature-development workflow (end to end, mock agents, real git and va
 
     // Corrector (same provider) continues it: stable material is not resent.
     const correction = manifest('correct');
-    expect(correction.session).toEqual({ mode: 'continue', key: `${result.runId}:implementation` });
+    expect(correction.session).toEqual({
+      mode: 'continue',
+      key: `${result.runId}:implementation:0`,
+    });
     expect(correction.entries.find((e) => e.id === 'task:requirements')?.status).toBe(
       'already-in-session',
     );
@@ -728,5 +742,287 @@ describe('prepareFeatureValidation', () => {
     expect(plan.commands.map((c) => c.id)).toEqual(['lint', 'unit']);
     const again = await prepareFeatureValidation({ git, repository: repo.root, base, trustStore });
     expect(again.authorization).toBe('trust-store');
+  });
+});
+
+describe('feature task state, resumption and context compaction', () => {
+  let stateDir = '';
+  beforeAll(async () => {
+    stateDir = await mkdtemp(path.join(os.tmpdir(), 'harness-feature-state-'));
+  });
+  afterAll(async () => {
+    await rm(stateDir, { recursive: true, force: true });
+  });
+
+  /** Everything one "process" needs; `crashWhen` kills it at a checkpoint. */
+  function processFor(
+    dir: string,
+    repo: TestRepo,
+    scenario: Scenario,
+    crashWhen?: (state: WorkflowRunState) => boolean,
+  ) {
+    const agents = agentsFor(scenario);
+    const manager = repo.manager();
+    const disk = new FileWorkflowRunStore(dir);
+    let crashed = false;
+    const store: WorkflowRunStore = {
+      save: async (state) => {
+        if (crashed || crashWhen?.(state)) {
+          crashed = true;
+          throw new Error('process killed');
+        }
+        await disk.save(state);
+      },
+      get: (id) => disk.get(id),
+      list: () => disk.list(),
+      acquire: (id) => disk.acquire(id),
+    };
+    const engine = new WorkflowEngine({
+      agents: new AgentRegistry([agents.claude, agents.codex]),
+      store,
+      // A killed process never gets to finalize its workspace.
+      workspaces: {
+        create: (request) => manager.create(request),
+        finalize: (...args) =>
+          crashed ? Promise.reject(new Error('process killed')) : manager.finalize(...args),
+      },
+    });
+    const tasks = new FileRecordStore(path.join(dir, 'tasks'), { schema: FeatureTaskStateSchema });
+    const archive = new FileRecordStore(path.join(dir, 'archive'), {
+      schema: ArchivedOutputSchema,
+    });
+    const validation = new ValidationRunner({
+      processRunner: new ExecaProcessRunner(),
+      logDirectory: logs,
+    });
+    return { agents, engine, tasks, archive, validation, manager, disk };
+  }
+
+  async function taskSetup(name: string) {
+    const { repo, base } = await project();
+    const dir = path.join(stateDir, name);
+    const validationPlan = await prepareFeatureValidation({
+      git,
+      repository: repo.root,
+      base,
+      approve: () => true,
+    });
+    return { repo, base, dir, validationPlan };
+  }
+
+  const requirements = "greet(name) must return 'Hello, <name>!'";
+
+  it('persists task state at every checkpoint and resumes without repeating completed stages', async () => {
+    const { repo, base, dir, validationPlan } = await taskSetup('resume');
+    const scenario: Scenario = { implement: writeGreet(BUGGY), corrections: [writeGreet(GOOD)] };
+
+    // Process 1 dies right when the review starts (after a correction round).
+    const p1 = processFor(
+      dir,
+      repo,
+      scenario,
+      (s) => s.resumePoint?.stepId === 'review' && s.resumePoint.started,
+    );
+    const deps1 = {
+      engine: p1.engine,
+      workspaces: p1.manager,
+      validation: p1.validation,
+      git,
+      config: parseConfig({}),
+      tasks: p1.tasks,
+      archive: p1.archive,
+    };
+    await expect(
+      runFeatureWorkflow(deps1, {
+        repository: repo.root,
+        base,
+        requirements,
+        title: 'Greet by name',
+        taskId: 'greet',
+        validationPlan,
+        approve: approveAll,
+      }),
+    ).rejects.toThrow(/process killed/);
+
+    const stored = (await p1.tasks.get('greet'))?.data;
+    expect(stored).toMatchObject({
+      taskId: 'greet',
+      requirements: { text: requirements, title: 'Greet by name' },
+      stage: 'review',
+      status: 'running',
+      baseCommit: base,
+      workspace: { branch: 'harness/greet' },
+      validation: { passed: true },
+      corrections: { used: 1, max: 3 },
+      final: null,
+    });
+    expect(stored?.acceptanceCriteria.map((c) => c.id)).toEqual(
+      PLAN.acceptanceCriteria.map((c) => c.id),
+    );
+    expect(stored?.completedStages).toEqual([
+      'plan',
+      'implement',
+      'validate',
+      'prepare-correction',
+      'correct',
+      'snapshot',
+    ]);
+    expect(Object.keys(stored?.sessions ?? {}).sort()).toEqual(['correct', 'implement', 'plan']);
+    expect(stored?.corrections.rounds).toEqual([
+      expect.objectContaining({ attempt: 1, after: 'implementation', source: 'validation' }),
+    ]);
+    // Verbose material is archived, not kept in the task state.
+    expect(stored?.archived).toEqual(
+      expect.arrayContaining(['greet.implement.1', 'greet.validate.1', 'greet.validate.2']),
+    );
+    expect(JSON.stringify(stored)).not.toContain(SELF_ASSESSMENT);
+    expect((await p1.archive.get('greet.implement.1'))?.data.data).toBe(SELF_ASSESSMENT);
+
+    // Process 2 picks the task up from its checkpoint.
+    const p2 = processFor(dir, repo, scenario);
+    const result = await resumeFeatureWorkflow(
+      { ...deps1, engine: p2.engine, tasks: p2.tasks, archive: p2.archive },
+      { taskId: 'greet', validationPlan, approve: approveAll },
+    );
+    expect(result.status).toBe('succeeded');
+    if (result.status !== 'succeeded') return;
+    expect(result.output.corrections).toBe(1);
+    // Nothing that had completed ran again: only the review happened in process 2.
+    expect(p2.agents.roles.map((r) => r.role)).toEqual(['reviewer']);
+    expect(p1.agents.roles.map((r) => r.role)).toEqual(['planner', 'implementer', 'corrector']);
+
+    const final = (await p2.tasks.get('greet'))?.data;
+    expect(final).toMatchObject({
+      status: 'succeeded',
+      final: { status: 'succeeded', headCommit: result.output.headCommit, error: null },
+      review: { verdict: 'approve' },
+    });
+    expect(final?.archived).toContain('greet.review.1');
+    // Archive entries from before the interruption are kept, not duplicated.
+    expect(new Set(final?.archived).size).toBe(final?.archived.length);
+  });
+
+  it('refuses to resume with a different validation plan', async () => {
+    const { repo, base, dir, validationPlan } = await taskSetup('plan-change');
+    const p1 = processFor(dir, repo, {}, (s) => s.resumePoint?.stepId === 'validate');
+    const deps = {
+      engine: p1.engine,
+      workspaces: p1.manager,
+      validation: p1.validation,
+      git,
+      tasks: p1.tasks,
+      archive: p1.archive,
+    };
+    await runFeatureWorkflow(deps, {
+      repository: repo.root,
+      base,
+      requirements,
+      taskId: 'greet',
+      validationPlan,
+    }).catch(() => undefined);
+    const other = ValidationPlan.fromCode([
+      { id: 'unit', kind: 'unit-test', run: [process.execPath, '-e', '0'] },
+    ]);
+    await expect(
+      resumeFeatureWorkflow(deps, { taskId: 'greet', validationPlan: other }),
+    ).rejects.toMatchObject({ code: 'VALIDATION_NOT_AUTHORIZED' });
+    await expect(
+      resumeFeatureWorkflow(deps, { taskId: 'nope', validationPlan }),
+    ).rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
+  });
+
+  it('compacts a long implementation session into a fresh one, keeping requirements separate', async () => {
+    const { repo, base, dir, validationPlan } = await taskSetup('compaction');
+    const scenario: Scenario = {
+      implement: writeGreet(BUGGY),
+      corrections: [writeGreet(BUGGY), writeGreet(GOOD)],
+    };
+    const p = processFor(dir, repo, scenario);
+    // A tiny configured window for codex: any implementation session outgrows it.
+    const config = parseConfig({ context: { compaction: { contextWindows: { codex: 1000 } } } });
+    const result = await runFeatureWorkflow(
+      {
+        engine: p.engine,
+        workspaces: p.manager,
+        validation: p.validation,
+        git,
+        config,
+        tasks: p.tasks,
+        archive: p.archive,
+      },
+      {
+        repository: repo.root,
+        base,
+        requirements,
+        taskId: 'greet',
+        validationPlan,
+        approve: approveAll,
+      },
+    );
+    expect(result.status).toBe('succeeded');
+
+    const corrections = p.agents.of('corrector');
+    expect(corrections).toHaveLength(2);
+    for (const c of corrections) {
+      // Fresh session: the old conversation is left behind.
+      expect(c.request.sessionId).toBeUndefined();
+      const prompt = c.request.prompt;
+      // Requirements and criteria are sent as their own items, verbatim...
+      expect(prompt).toContain(requirements);
+      expect(prompt).toContain(PLAN.acceptanceCriteria[0]?.description ?? '<missing>');
+      // ...and the summary carries decisions, state, issues and files.
+      expect(prompt).toContain('Summary of the work so far');
+      expect(prompt).toContain(`Approach: ${PLAN.approach}`);
+      expect(prompt).toMatch(/Latest validation failed: .*unit failed/);
+      expect(prompt).toContain('src/greet.mjs');
+    }
+    // The second round remembers that the first one failed.
+    expect(corrections[1]?.request.prompt).toMatch(
+      /Approaches that already failed[^]*Round 1 \(code after implementation\): validation failed/,
+    );
+    expect(corrections[0]?.request.prompt).not.toContain('Approaches that already failed');
+
+    const attempts = result.state.attempts.filter((a) => a.stepId === 'correct');
+    expect(attempts.map((a) => a.context?.compaction?.limit)).toEqual([600, 600]);
+    expect(attempts[0]?.context?.compaction?.previousSession).toEqual(
+      result.state.sessions['implement'],
+    );
+    const task = (await p.tasks.get('greet'))?.data;
+    expect(task?.compactions).toHaveLength(2);
+    expect(task?.compactions[0]?.reason).toMatch(/context window of codex/);
+    expect(task?.requirements.text).toBe(requirements);
+  });
+
+  it('continues the latest correction session when there is room', async () => {
+    const { repo, base, dir, validationPlan } = await taskSetup('continue');
+    const scenario: Scenario = {
+      implement: writeGreet(BUGGY),
+      corrections: [writeGreet(BUGGY), writeGreet(GOOD)],
+    };
+    const p = processFor(dir, repo, scenario);
+    const result = await runFeatureWorkflow(
+      {
+        engine: p.engine,
+        workspaces: p.manager,
+        validation: p.validation,
+        git,
+        config: parseConfig({}),
+      },
+      {
+        repository: repo.root,
+        base,
+        requirements,
+        taskId: 'greet',
+        validationPlan,
+        approve: approveAll,
+      },
+    );
+    expect(result.status).toBe('succeeded');
+    const [first, second] = p.agents.of('corrector');
+    expect(first?.request.sessionId).toBe(result.state.sessions['implement']?.sessionId);
+    expect(first?.request.prompt).not.toContain('Summary of the work so far');
+    expect(second?.request.sessionId).toBe(
+      result.state.attempts.find((a) => a.stepId === 'correct')?.agent?.sessionId,
+    );
   });
 });

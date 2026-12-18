@@ -10,7 +10,11 @@ import { CodexProvider } from './providers/codex/codex-provider.js';
 import { AgentRegistry } from './core/agent/registry.js';
 import type { ApprovalHandler } from './orchestration/approvals.js';
 import { WorkflowEngine } from './orchestration/orchestrator.js';
-import { InMemoryWorkflowRunStore, type WorkflowRunStore } from './persistence/run-store.js';
+import {
+  FileWorkflowRunStore,
+  InMemoryWorkflowRunStore,
+  type WorkflowRunStore,
+} from './persistence/run-store.js';
 import type { ContextBuilder } from './context/builder.js';
 import { FileProjectKnowledgeStore, type ProjectKnowledgeStore } from './context/knowledge.js';
 import { contextBuilderFromConfig } from './workflows/feature/run.js';
@@ -22,6 +26,18 @@ import {
 import { FileValidationTrustStore, type ValidationTrustStore } from './validation/authorization.js';
 import { ValidationRunner } from './validation/runner.js';
 import { GitClient } from './workspace/git.js';
+import {
+  FileRecordStore,
+  InMemoryRecordStore,
+  type RecordStore,
+  type StoreIssue,
+} from './persistence/record-store.js';
+import {
+  ArchivedOutputSchema,
+  FeatureTaskStateSchema,
+  type ArchivedOutput,
+  type FeatureTaskState,
+} from './workflows/feature/task-state.js';
 import { WorkspaceManager } from './workspace/manager.js';
 
 /**
@@ -34,6 +50,9 @@ export interface Container {
   readonly processRunner: ProcessRunner;
   readonly agents: AgentRegistry;
   readonly runStore: WorkflowRunStore;
+  /** Compact state per feature task, and the archive of verbose outputs. */
+  readonly tasks: RecordStore<FeatureTaskState>;
+  readonly archive: RecordStore<ArchivedOutput>;
   readonly workflows: WorkflowEngine;
   readonly git: GitClient;
   readonly workspaces: WorkspaceManager;
@@ -50,6 +69,8 @@ export interface ContainerOverrides {
   readonly logger?: Logger;
   readonly processRunner?: ProcessRunner;
   readonly runStore?: WorkflowRunStore;
+  readonly tasks?: RecordStore<FeatureTaskState>;
+  readonly archive?: RecordStore<ArchivedOutput>;
   /** Absolute directory for task worktrees (overrides config). */
   readonly workspaceRoot?: string;
   /** Base directory for harness data outside repositories. Default ~/.codexclaude-harness. */
@@ -127,7 +148,30 @@ export function createContainer(
       ),
   });
 
-  const runStore = overrides.runStore ?? new InMemoryWorkflowRunStore();
+  const stateDir = path.resolve(config.persistence.directory ?? path.join(home, 'state'));
+  const durable = config.persistence.backend === 'file';
+  const onIssue = (issue: StoreIssue) => {
+    logger.warn(`State record ${issue.id}: ${issue.problem} (${issue.action})`);
+  };
+  const runStore =
+    overrides.runStore ??
+    (durable ? new FileWorkflowRunStore(stateDir, { onIssue }) : new InMemoryWorkflowRunStore());
+  const tasks =
+    overrides.tasks ??
+    (durable
+      ? new FileRecordStore(path.join(stateDir, 'tasks'), {
+          schema: FeatureTaskStateSchema,
+          onIssue,
+        })
+      : new InMemoryRecordStore<FeatureTaskState>());
+  const archive =
+    overrides.archive ??
+    (durable
+      ? new FileRecordStore(path.join(stateDir, 'archive'), {
+          schema: ArchivedOutputSchema,
+          onIssue,
+        })
+      : new InMemoryRecordStore<ArchivedOutput>());
   const workflows = new WorkflowEngine({
     agents,
     store: runStore,
@@ -143,6 +187,8 @@ export function createContainer(
     processRunner,
     agents,
     runStore,
+    tasks,
+    archive,
     workflows,
     git,
     workspaces,

@@ -4,6 +4,7 @@ import type { AgentErrorCode } from '../core/agent/errors.js';
 import type { AgentExecutionMode } from '../core/agent/request.js';
 import { HarnessError } from '../core/errors.js';
 import type { ContextManifest } from '../context/types.js';
+import type { StepAttemptRecord } from '../persistence/run-store.js';
 import type { RunWorkspace } from '../workspace/lifecycle.js';
 
 /**
@@ -43,7 +44,13 @@ export type WorkflowErrorCode =
   /** The workflow or a step exceeded its execution budget (loop guard). */
   | 'STEP_LIMIT_EXCEEDED'
   /** The final result did not match the workflow's output schema. */
-  | 'INVALID_WORKFLOW_OUTPUT';
+  | 'INVALID_WORKFLOW_OUTPUT'
+  /** `resume`: no stored run with that id. */
+  | 'RUN_NOT_FOUND'
+  /** `resume`: the run finished, has no checkpoint, or the definition changed. */
+  | 'NOT_RESUMABLE'
+  /** The run is being executed by this or another process. */
+  | 'RUN_LOCKED';
 
 export type StepFailureCode = WorkflowErrorCode | AgentErrorCode;
 
@@ -111,6 +118,8 @@ export interface WorkflowContext<TInput> {
   output<T>(step: StepRef<T>): T | undefined;
   /** Like `output`, but throws if the step has not produced output yet. */
   require<T>(step: StepRef<T>): T;
+  /** Copies of all attempt records so far (read-only history, e.g. token usage per turn). */
+  attempts(): readonly StepAttemptRecord[];
   /** The provider session an agent step produced in this run, if any. */
   session(stepId: string): { readonly providerId: string; readonly sessionId: string } | undefined;
   /** How many times a step has been entered in this run. */
@@ -172,6 +181,19 @@ interface StepBase<TInput, TOut> extends StepRef<TOut> {
 export interface AgentPrompt {
   readonly text: string;
   readonly context?: ContextManifest;
+  /**
+   * Start a new provider session even if `sessionFrom` has one, e.g. after
+   * the context was compacted into the prompt. Developer code decides this;
+   * it can only drop a session, never pick another one.
+   */
+  readonly freshSession?: boolean;
+  /**
+   * Continue the session of this step instead of the step's `sessionFrom`
+   * (e.g. the latest correction rather than the original implementation).
+   * Only honoured for steps that declare `sessionFrom`, and only for a
+   * session of the same provider.
+   */
+  readonly sessionFrom?: string;
 }
 export type AgentPromptResult = string | AgentPrompt;
 

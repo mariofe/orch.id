@@ -128,6 +128,16 @@ export interface ManifestEntry {
 }
 
 /** What went into one agent request: plain data, stored with the attempt. */
+/** Why and how the context of a continued session was compacted. */
+export interface CompactionRecord {
+  readonly reason: string;
+  /** Estimated size of the session that was not continued. */
+  readonly sessionTokens: number;
+  readonly limit: number;
+  /** The provider session left behind (its history is not carried over). */
+  readonly previousSession?: { readonly providerId: string; readonly sessionId: string };
+}
+
 export interface ContextManifest {
   readonly role: AgentRole;
   readonly stage: string;
@@ -137,6 +147,8 @@ export interface ContextManifest {
   readonly tokenEstimator: { readonly name: string; readonly exact: boolean };
   readonly entries: readonly ManifestEntry[];
   readonly builtAt: string;
+  /** Set when this build replaced a continued session with a compacted summary. */
+  readonly compaction?: CompactionRecord;
 }
 
 export class ContextBudgetError extends Error {

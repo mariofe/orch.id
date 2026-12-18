@@ -11,6 +11,7 @@ import {
   ContextBudgetError,
   ContextBudgetSchema,
   type AgentRole,
+  type CompactionRecord,
   type ContextBudget,
   type ContextBudgetInput,
   type ContextCategory,
@@ -96,6 +97,8 @@ export interface BuildRequest {
   readonly items?: readonly ContextItem[];
   readonly sources?: readonly ContextSource[];
   readonly budget?: ContextBudgetInput;
+  /** Recorded in the manifest when the session was compacted. */
+  readonly compaction?: CompactionRecord;
 }
 
 export interface BuiltContext {
@@ -444,6 +447,7 @@ export class ContextBuilder {
         ...skippedSources,
       ],
       builtAt: this.#now().toISOString(),
+      ...(request.compaction && { compaction: request.compaction }),
     };
   }
 }

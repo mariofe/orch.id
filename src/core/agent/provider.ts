@@ -22,6 +22,12 @@ export interface AgentCapabilities {
   readonly streaming: boolean;
   /** Reports token usage. */
   readonly tokenUsage: boolean;
+  /**
+   * Context window of the provider's default model, in tokens, if the
+   * adapter knows it. Usually it depends on the model, so the harness config
+   * (`context.compaction.contextWindows`) takes precedence.
+   */
+  readonly contextWindowTokens?: number;
 }
 
 /** Result of a provider's self-check (`harness doctor`). */

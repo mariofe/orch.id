@@ -1,3 +1,4 @@
+import { CompactionConfigSchema } from '../context/compaction.js';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -41,7 +42,7 @@ const CodexConfigSchema = z.strictObject({
 });
 
 export const HarnessConfigSchema = z.strictObject({
-  /** Where run records and transcripts are stored, relative to the config file. */
+  /** Unused; kept so existing config files stay valid. See `persistence.directory`. */
   stateDirectory: z.string().min(1).default('.harness'),
   defaultProvider: z.string().min(1).default('claude-code'),
   logLevel: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
@@ -99,6 +100,19 @@ export const HarnessConfigSchema = z.strictObject({
       charsPerToken: z.number().min(1).max(10).default(3.5),
       /** Project knowledge notes. Default: ~/.codexclaude-harness/knowledge. */
       knowledgeDirectory: z.string().min(1).optional(),
+      /** When a continued agent session is replaced by a compacted summary. */
+      compaction: CompactionConfigSchema.prefault({}),
+    })
+    .prefault({}),
+  persistence: z
+    .strictObject({
+      /**
+       * Run checkpoints, task state and archives (outside repositories).
+       * Default: ~/.codexclaude-harness/state. `memory` would make runs vanish
+       * with the process (tests, experiments).
+       */
+      directory: z.string().min(1).optional(),
+      backend: z.enum(['file', 'memory']).default('file'),
     })
     .prefault({}),
   memory: z

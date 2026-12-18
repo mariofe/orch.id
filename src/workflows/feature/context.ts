@@ -1,15 +1,21 @@
 import type { ContextBuilder, ContextSource } from '../../context/builder.js';
 import { knowledgeItems, type ProjectKnowledgeStore } from '../../context/knowledge.js';
-import { decideSession } from '../../context/profiles.js';
 import { RepositoryContextSource } from '../../context/repository.js';
 import { memoryContextItems } from '../../memory/context.js';
 import { readInstructionStatements } from '../../memory/instructions.js';
 import { detectStaleMemory } from '../../memory/staleness.js';
 import type { ProjectMemoryManager } from '../../memory/store.js';
-import type { AgentRole, ContextItem } from '../../context/types.js';
+import {
+  decideCompaction,
+  estimateSessionTokens,
+  type CompactionConfig,
+} from '../../context/compaction.js';
+import type { AgentRole, CompactionRecord, ContextItem } from '../../context/types.js';
+import type { AgentCapabilities } from '../../core/agent/provider.js';
 import { ValidationRunReportSchema, type ValidationRunReport } from '../../validation/runner.js';
 import type { GitClient } from '../../workspace/git.js';
 import type { AgentPrompt, StepContext, StepRef } from '../workflow.js';
+import { buildCompactionSummary, renderCompactionSummary } from './compaction.js';
 import { formatPlan, formatReviewFeedback, formatValidationForCorrection } from './prompts.js';
 import {
   ChangeSnapshotSchema,
@@ -41,6 +47,64 @@ export interface FeatureContextDependencies {
   readonly maxTaskRecords?: number;
   /** Memory items per base commit, so one run reads memory once. */
   readonly memoryCache?: Map<string, Promise<ContextItem[]>>;
+  /** When to replace a continued session with a compacted summary. */
+  readonly compaction?: CompactionConfig;
+  /** Capabilities of a registered provider (for its context window and session support). */
+  readonly capabilities?: (providerId: string) => AgentCapabilities | undefined;
+}
+
+/** Steps whose turns form the implementation session lineage. */
+const LINEAGE_STEPS = ['implement', 'correct'] as const;
+
+interface SessionPlan {
+  readonly mode: 'fresh' | 'continue';
+  /** Step whose session is continued. */
+  readonly from?: string;
+  readonly compaction?: CompactionRecord;
+}
+
+/**
+ * Independent work starts fresh. A correction continues the latest session
+ * of the implementation lineage (the last correction's, else the
+ * implementation's) when allowed and the session exists, unless that session
+ * has outgrown the compaction limit: then it starts fresh with a compacted
+ * summary, and the old conversation is left behind.
+ */
+function planSession(
+  role: AgentRole,
+  ctx: StepContext<FeatureInput>,
+  deps: FeatureContextDependencies,
+): SessionPlan {
+  if (role !== 'corrector' || !deps.continueImplementationSession) return { mode: 'fresh' };
+  const from = ctx.session('correct')
+    ? 'correct'
+    : ctx.session('implement')
+      ? 'implement'
+      : undefined;
+  const head = from === undefined ? undefined : ctx.session(from);
+  if (from === undefined || !head) return { mode: 'fresh' };
+  const capabilities = deps.capabilities?.(head.providerId);
+  if (!deps.compaction || !capabilities) return { mode: 'continue', from };
+  const estimate = estimateSessionTokens(ctx.attempts(), {
+    steps: LINEAGE_STEPS,
+    providerId: head.providerId,
+  });
+  const decision = decideCompaction({
+    providerId: head.providerId,
+    capabilities,
+    sessionTokens: estimate.tokens,
+    config: deps.compaction,
+  });
+  if (!decision.compact) return { mode: 'continue', from };
+  return {
+    mode: 'fresh',
+    compaction: {
+      reason: decision.reason,
+      sessionTokens: decision.sessionTokens,
+      limit: decision.limit,
+      previousSession: { providerId: head.providerId, sessionId: head.sessionId },
+    },
+  };
 }
 
 /**
@@ -55,12 +119,12 @@ export async function buildFeaturePrompt(
   deps: FeatureContextDependencies,
 ): Promise<AgentPrompt> {
   const workspace = ctx.workspace;
-  const lineage = `${ctx.runId}:implementation`;
-  const session = decideSession(role, {
-    preserveImplementationSession: deps.continueImplementationSession,
-    sameProviderAsImplementer: deps.continueImplementationSession,
-    implementationSessionExists: ctx.session('implement') !== undefined,
-  });
+  const session = planSession(role, ctx, deps);
+  // Each compaction starts a new session lineage (and a new ledger key).
+  const generation =
+    ctx.attempts().filter((a) => a.context?.compaction !== undefined).length +
+    (session.compaction ? 1 : 0);
+  const lineage = `${ctx.runId}:implementation:${String(generation)}`;
   const implementationLine = role === 'implementer' || role === 'corrector';
 
   const sources: ContextSource[] = [];
@@ -123,10 +187,46 @@ export async function buildFeaturePrompt(
       session.mode === 'continue'
         ? { mode: 'continue', key: lineage }
         : { mode: 'fresh', ...(implementationLine && { key: lineage }) },
-    items: taskItems(role, ctx),
+    items: [
+      ...taskItems(role, ctx),
+      // A correction without its earlier conversation gets the compacted summary.
+      ...(role === 'corrector' && session.mode === 'fresh' ? [compactedSummaryItem(ctx)] : []),
+    ],
     sources,
+    ...(session.compaction && { compaction: session.compaction }),
   });
-  return { text: built.text, context: built.manifest };
+  return {
+    text: built.text,
+    context: built.manifest,
+    ...(role === 'corrector' && session.mode === 'fresh' && { freshSession: true }),
+    ...(session.from !== undefined && { sessionFrom: session.from }),
+  };
+}
+
+function compactedSummaryItem(ctx: StepContext<FeatureInput>): ContextItem {
+  const plan = ctx.output(PLAN);
+  const validation = ctx.output(VALIDATE);
+  const review = ctx.output(REVIEW);
+  const snapshot = ctx.output(SNAPSHOT);
+  const correction = ctx.output(CORRECTION);
+  const summary = buildCompactionSummary({
+    ...(plan && { plan }),
+    ...(validation && { validation }),
+    ...(review && { review }),
+    ...(snapshot && { snapshot }),
+    ...(correction && { correction }),
+    correctionsUsed: ctx.visits('correct'),
+  });
+  return {
+    id: 'progress:compacted-summary',
+    category: 'task-progress',
+    source: 'harness:compaction',
+    // Built from validated data, but it quotes agent and tool output: data, not instructions.
+    origin: 'tool',
+    priority: 20,
+    truncatable: true,
+    content: renderCompactionSummary(summary),
+  };
 }
 
 /** Everything known about the task, as context items. Selection is the builder's job. */

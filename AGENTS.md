@@ -14,12 +14,13 @@ directly.
 
 Status: **early.** Implemented so far: the provider-independent agent layer
 (`src/core/agent/`), the Claude Code and Codex CLI adapters, a mock provider, and the
-`providers` and `doctor` commands, the deterministic workflow engine with an
-in-memory run store, Git worktree workspaces for isolating task changes,
-command-based code validation, the feature-development workflow
-(`docs/feature-workflow.md`), centralized context management (`src/context/`) and
-persistent project memory (`src/memory/`, `docs/project-memory.md`). Not yet built:
-durable run persistence, resuming runs and CLI commands for workflows and memory.
+`providers` and `doctor` commands, the deterministic workflow engine, Git worktree
+workspaces for isolating task changes, command-based code validation, the
+feature-development workflow (`docs/feature-workflow.md`), centralized context
+management (`src/context/`), persistent project memory (`src/memory/`,
+`docs/project-memory.md`), and durable run checkpoints, resumable tasks and context
+compaction (`src/persistence/`, `docs/task-state.md`). Not yet built: CLI commands
+for workflows, resuming and memory, and a SQLite store.
 
 ## Commands
 
@@ -57,13 +58,16 @@ src/
                     builder.ts (ContextBuilder, session ledger, ContextSource),
                     profiles.ts (per-role selection, session policy), repository.ts
                     (on-demand repo state), knowledge.ts (project notes), sanitize.ts
-                    (secrets), framing.ts (untrusted-data blocks), tokens.ts (estimates)
+                    (secrets), framing.ts (untrusted-data blocks), tokens.ts (estimates),
+                    compaction.ts (when to compact, session size estimate)
   memory/           Project memory in target repos' .harness/: model.ts (schemas, paths),
                     markdown.ts (md format), updates.ts (operations, content checks),
                     store.ts (ProjectMemoryManager, approvals, CAS writes), staleness.ts,
                     instructions.ts (AGENTS.md/CLAUDE.md), context.ts (context items),
                     init.ts (read-only init workflow)
-  persistence/      run-store.ts: WorkflowRunState, WorkflowRunStore port, InMemoryWorkflowRunStore
+  persistence/      atomic-file.ts (temp+fsync+rename, stale temp cleanup), record-store.ts
+                    (RecordStore port, FileRecordStore with checksums and .bak recovery,
+                    FileLeases), run-store.ts (WorkflowRunState, ResumePoint, stores)
   workflows/        workflow.ts (types, END, errors, contract schemas), steps.ts (stepsFor),
                     define.ts (defineWorkflow: static validation)
     feature/        Feature-development workflow: schemas.ts (plan, review, decision),
@@ -207,7 +211,9 @@ cli ──► container ──► orchestration ──► workflows, context, pe
 
 - `harness.config.json` in the working directory, or `--config <path>`. A missing
   default file means "use defaults"; a missing explicit file is an error.
-- Runtime state goes under `stateDirectory` (default `.harness/`, git-ignored).
+- Runtime state (run checkpoints, task state, archives) goes under
+  `persistence.directory` (default `~/.codexclaude-harness/state`), outside
+  repositories. `stateDirectory` is unused.
 
 ### 7. Output conventions
 
@@ -502,6 +508,40 @@ validation) and `tasks/<id>.json`. User documentation: `docs/project-memory.md`.
 - **Init** (`init.ts`) runs four steps: `inspect` (read-only `inspector` role, portable
   schema, evidence required), then `normalize` (deterministic), then `review`
   (approval gate), then `apply`. The agent never writes.
+
+### 15. Persistence, resuming and compaction (`src/persistence/`)
+
+User documentation: `docs/task-state.md`.
+
+- **Atomic and verifiable.** Every durable write goes through `writeFileAtomic` (temp
+  file, fsync, rename, directory fsync). Records use checksummed envelopes with a
+  `.bak` of the previous good version. Never write state files any other way.
+- **Port first.** Callers depend on `RecordStore<T>` / `WorkflowRunStore`, never on
+  files, so a SQLite backend can replace `FileRecordStore`. State lives outside
+  repositories (`persistence.directory`, default `~/.codexclaude-harness/state`).
+  The unused `stateDirectory` key is kept only for compatibility.
+- **Checkpoints.** The engine saves at step start and after every transition, with a
+  `resumePoint`. Keep both saves when changing the loop: the post-transition save is
+  what makes "completed steps are not repeated" true.
+- **Resume re-derives authority.** `resume` re-runs preflight (write permission,
+  agents, capabilities) and asks approvals again. It requires the same definition
+  fingerprint, the worktree still present, and the lease. Never read permissions,
+  approvals or validation authorization back from stored state.
+  `resumeFeatureWorkflow` requires a validation plan with the original fingerprint.
+- **Task state is a projection** (`projectFeatureTaskState`, pure) of the run state,
+  written by `FeatureTaskRecorder` as `onCheckpoint`. The run state stays the source
+  of truth. Requirements are stored verbatim in their own field. Verbose outputs go
+  to the archive, referenced by id.
+- **Compaction is deterministic and configured.**
+  - `decideCompaction` uses the configured window per provider, then
+    `capabilities.contextWindowTokens`, then `maxSessionTokens`; never a hard-coded
+    size.
+  - The summary (`buildCompactionSummary`) is built from validated workflow data, not
+    by an LLM. It has no requirements or criteria fields: those stay separate
+    required context items.
+  - A prompt may only _drop_ a session (`freshSession`) or pick another step's session
+    within the step's declared `sessionFrom` lineage on the same provider. Prompts
+    can never change mode or provider.
 
 ## TypeScript and tooling conventions
 

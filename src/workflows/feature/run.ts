@@ -1,4 +1,6 @@
 import { ContextBuilder } from '../../context/builder.js';
+import { CompactionConfigSchema } from '../../context/compaction.js';
+import type { RecordStore } from '../../persistence/record-store.js';
 import type { ProjectKnowledgeStore } from '../../context/knowledge.js';
 import type { ProjectMemoryManager } from '../../memory/store.js';
 import { HeuristicTokenCounter } from '../../context/tokens.js';
@@ -22,6 +24,12 @@ import type { WorkspaceCleanupPolicy } from '../../workspace/lifecycle.js';
 import { detectRepository } from '../../workspace/repository.js';
 import type { FeatureResult } from './schemas.js';
 import {
+  FeatureTaskRecorder,
+  type ArchivedOutput,
+  type FeatureTaskOptions,
+  type FeatureTaskState,
+} from './task-state.js';
+import {
   createFeatureWorkflow,
   type FeatureRole,
   type FeatureWorkflowOptions,
@@ -31,7 +39,7 @@ import {
 export class FeatureWorkflowError extends HarnessError {
   readonly details: Record<string, unknown>;
   constructor(
-    code: 'NO_VALIDATION_CONFIGURED' | 'VALIDATION_NOT_AUTHORIZED',
+    code: 'NO_VALIDATION_CONFIGURED' | 'VALIDATION_NOT_AUTHORIZED' | 'TASK_NOT_FOUND',
     message: string,
     details: Record<string, unknown> = {},
   ) {
@@ -100,6 +108,9 @@ export interface FeatureRunDependencies {
   readonly memory?: ProjectMemoryManager;
   /** Overrides the builder made from `config.context` (one per run by default). */
   readonly contextBuilder?: ContextBuilder;
+  /** Persistent task state; with `archive`, enables `resumeFeatureWorkflow`. */
+  readonly tasks?: RecordStore<FeatureTaskState>;
+  readonly archive?: RecordStore<ArchivedOutput>;
 }
 
 export interface FeatureRunOptions {
@@ -142,22 +153,19 @@ export async function runFeatureWorkflow(
   options: FeatureRunOptions,
 ): Promise<WorkflowRunResult<FeatureResult>> {
   const defaults = deps.config?.featureWorkflow;
-  const maxCorrections = options.maxCorrections ?? defaults?.maxCorrections;
-  const workflow = createFeatureWorkflow({
-    workspaces: deps.workspaces,
-    validation: { runner: deps.validation, plan: options.validationPlan },
+  const taskOptions: FeatureTaskOptions = {
+    repository: options.repository,
+    base: options.base,
     agents: definedOnly({ ...defaults?.agents, ...options.agents }),
     models: definedOnly({ ...defaults?.models, ...options.models }),
-    ...(maxCorrections !== undefined && { maxCorrections }),
-    ...options.workflowOptions,
-    context: {
-      builder: deps.contextBuilder ?? contextBuilderFromConfig(deps.config),
-      ...(deps.git && { git: deps.git }),
-      ...(deps.knowledge && { knowledge: deps.knowledge }),
-      ...(deps.memory && { memory: deps.memory }),
-      ...(deps.config && { maxTaskRecords: deps.config.memory.maxTaskRecordsInContext }),
-    },
-  });
+    maxCorrections: options.maxCorrections ?? defaults?.maxCorrections ?? 3,
+    cleanup: options.cleanup ?? 'keep',
+    continueImplementationSession: options.workflowOptions?.continueImplementationSession ?? true,
+    validationFingerprint: options.validationPlan.fingerprint,
+  };
+  const workflow = buildWorkflow(deps, taskOptions, options);
+  const recorder =
+    deps.tasks && deps.archive && new FeatureTaskRecorder(deps.tasks, deps.archive, taskOptions);
   return deps.engine.run(
     workflow,
     {
@@ -170,14 +178,95 @@ export async function runFeatureWorkflow(
         repository: options.repository,
         base: options.base,
         description: options.title ?? options.requirements.slice(0, 40),
-        cleanup: options.cleanup ?? 'keep',
+        cleanup: taskOptions.cleanup,
         ...(options.taskId !== undefined && { taskId: options.taskId }),
       },
       ...(options.approve && { approvals: options.approve }),
       ...(options.signal && { signal: options.signal }),
       ...(options.onEvent && { onEvent: options.onEvent }),
+      ...(recorder && { onCheckpoint: recorder.checkpoint }),
     },
   );
+}
+
+export interface FeatureResumeOptions {
+  /** The task to continue (its state names the run). */
+  readonly taskId: string;
+  /**
+   * Must authorize the same commands as the original run (same fingerprint):
+   * re-prepare it with `prepareFeatureValidation`. Authorization is never
+   * read back from stored state.
+   */
+  readonly validationPlan: ValidationPlan;
+  readonly approve?: ApprovalHandler;
+  readonly signal?: AbortSignal;
+  readonly onEvent?: WorkflowEventListener;
+  readonly workflowOptions?: FeatureRunOptions['workflowOptions'];
+}
+
+/**
+ * Continues an interrupted feature task from its last checkpoint: the same
+ * worktree, the stored step outputs and sessions; completed stages are not
+ * repeated. Needs the task store (`deps.tasks`).
+ */
+export async function resumeFeatureWorkflow(
+  deps: FeatureRunDependencies,
+  options: FeatureResumeOptions,
+): Promise<WorkflowRunResult<FeatureResult>> {
+  if (!deps.tasks || !deps.archive) {
+    throw new FeatureWorkflowError('TASK_NOT_FOUND', 'No task store is configured');
+  }
+  const record = await deps.tasks.get(options.taskId);
+  if (!record) {
+    throw new FeatureWorkflowError('TASK_NOT_FOUND', `No stored task "${options.taskId}"`);
+  }
+  const task = record.data;
+  if (options.validationPlan.fingerprint !== task.options.validationFingerprint) {
+    throw new FeatureWorkflowError(
+      'VALIDATION_NOT_AUTHORIZED',
+      'The validation plan differs from the one the task started with; resuming would change what validates it',
+      { expected: task.options.validationFingerprint, actual: options.validationPlan.fingerprint },
+    );
+  }
+  const workflow = buildWorkflow(deps, task.options, {
+    validationPlan: options.validationPlan,
+    ...(options.workflowOptions && { workflowOptions: options.workflowOptions }),
+  });
+  const recorder = new FeatureTaskRecorder(deps.tasks, deps.archive, task.options);
+  await recorder.restore(task.taskId);
+  return deps.engine.resume(workflow, task.runId, {
+    allowWrite: true,
+    onCheckpoint: recorder.checkpoint,
+    ...(options.approve && { approvals: options.approve }),
+    ...(options.signal && { signal: options.signal }),
+    ...(options.onEvent && { onEvent: options.onEvent }),
+  });
+}
+
+function buildWorkflow(
+  deps: FeatureRunDependencies,
+  task: FeatureTaskOptions,
+  options: Pick<FeatureRunOptions, 'validationPlan' | 'workflowOptions'>,
+) {
+  const registry = deps.engine.agents;
+  return createFeatureWorkflow({
+    workspaces: deps.workspaces,
+    validation: { runner: deps.validation, plan: options.validationPlan },
+    agents: task.agents,
+    models: task.models,
+    maxCorrections: task.maxCorrections,
+    ...options.workflowOptions,
+    continueImplementationSession: task.continueImplementationSession,
+    context: {
+      builder: deps.contextBuilder ?? contextBuilderFromConfig(deps.config),
+      ...(deps.git && { git: deps.git }),
+      ...(deps.knowledge && { knowledge: deps.knowledge }),
+      ...(deps.memory && { memory: deps.memory }),
+      ...(deps.config && { maxTaskRecords: deps.config.memory.maxTaskRecordsInContext }),
+      compaction: deps.config?.context.compaction ?? CompactionConfigSchema.parse({}),
+      capabilities: (id: string) => registry.find(id)?.capabilities,
+    },
+  });
 }
 
 function definedOnly(

@@ -11,10 +11,13 @@ import { stepsFor } from '../steps.js';
 import { END, StepError, WorkflowError, type WorkflowContext } from '../workflow.js';
 import { ContextBuilder } from '../../context/builder.js';
 import type { ProjectKnowledgeStore } from '../../context/knowledge.js';
+import type { CompactionConfig } from '../../context/compaction.js';
 import type { ContextItem } from '../../context/types.js';
+import type { AgentCapabilities } from '../../core/agent/provider.js';
 import type { ProjectMemoryManager } from '../../memory/store.js';
 import type { AgentRole } from '../../context/types.js';
 import type { GitClient } from '../../workspace/git.js';
+import { summarizeFindings } from './compaction.js';
 import { buildFeaturePrompt } from './context.js';
 import { formatReviewFeedback, formatValidationForCorrection } from './prompts.js';
 import {
@@ -87,6 +90,8 @@ export interface FeatureWorkflowOptions {
     readonly knowledge?: ProjectKnowledgeStore;
     readonly memory?: ProjectMemoryManager;
     readonly maxTaskRecords?: number;
+    readonly compaction?: CompactionConfig;
+    readonly capabilities?: (providerId: string) => AgentCapabilities | undefined;
   };
 }
 
@@ -148,6 +153,8 @@ export function createFeatureWorkflow(options: FeatureWorkflowOptions) {
       maxTaskRecords: options.context.maxTaskRecords,
     }),
     memoryCache: new Map<string, Promise<ContextItem[]>>(),
+    ...(options.context?.compaction && { compaction: options.context.compaction }),
+    ...(options.context?.capabilities && { capabilities: options.context.capabilities }),
   };
   const promptFor = (role: AgentRole) => (ctx: Parameters<typeof buildFeaturePrompt>[1]) =>
     buildFeaturePrompt(role, ctx, contextDeps);
@@ -337,7 +344,29 @@ export function createFeatureWorkflow(options: FeatureWorkflowOptions) {
           { code: 'STEP_LIMIT_EXCEEDED', details: { source, feedback } },
         );
       }
-      return { attempt: used + 1, maxAttempts: maxCorrections, source, feedback };
+      const previous = ctx.output({
+        id: 'prepare-correction',
+        outputSchema: CorrectionRequestSchema,
+      });
+      const summary = summarizeFindings(source, {
+        report,
+        ...(source === 'review' && { review: ctx.require(review) }),
+      });
+      return {
+        attempt: used + 1,
+        maxAttempts: maxCorrections,
+        source,
+        feedback,
+        rounds: [
+          ...(previous?.rounds ?? []),
+          {
+            attempt: used + 1,
+            after: used === 0 ? 'implementation' : `correction ${String(used)}`,
+            source,
+            summary,
+          },
+        ],
+      };
     },
     next: 'correct',
   });

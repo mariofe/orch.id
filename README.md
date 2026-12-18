@@ -37,12 +37,13 @@ file passed with `--config <path>`. All keys are optional, and unknown keys are 
 ```json
 {
   "defaultProvider": "claude-code",
-  "stateDirectory": ".harness",
   "logLevel": "info",
   "providers": {
     "claude-code": { "timeoutMs": 600000, "model": "sonnet", "allowedTools": ["Bash(npm test)"] },
     "codex": { "timeoutMs": 600000, "skipGitRepoCheck": false }
-  }
+  },
+  "persistence": { "backend": "file" },
+  "context": { "compaction": { "contextWindows": { "codex": 272000 } } }
 }
 ```
 
@@ -261,6 +262,23 @@ approve. Memory never holds secrets, code or conversations. Memory that the repo
 has moved past is flagged as outdated, and memory never repeats or overrides
 AGENTS.md/CLAUDE.md. See [docs/project-memory.md](docs/project-memory.md).
 
+### Task state, resuming and compaction
+
+Runs checkpoint to disk (`~/.codexclaude-harness/state`) with atomic, checksummed
+writes and backup recovery. An interrupted run (crash, killed process, lost
+approval) resumes with `engine.resume(workflow, runId)`, or
+`resumeFeatureWorkflow(deps, { taskId, validationPlan })`, without repeating
+completed steps. Each feature task keeps a compact record:
+
+- requirements and acceptance criteria, plan and stage
+- sessions, worktree and base commit
+- validation, review findings and corrections
+- final status
+
+Verbose output is archived. When a correction session outgrows the configured
+budget for its provider, it restarts fresh with a deterministic summary. The
+requirements stay outside that summary. See [docs/task-state.md](docs/task-state.md).
+
 ## Development
 
 | Command             | What it does                                     |
@@ -282,7 +300,7 @@ src/
   infrastructure/  subprocess execution (execa)
   context/         context assembly: roles, budgets, sanitizing, manifests
   memory/          project memory in .harness/: reviewed updates, staleness, init
-  persistence/     workflow run state (in-memory store)
+  persistence/     atomic file records, run checkpoints, leases (SQLite-ready port)
   workflows/       workflow and step definitions
   workspace/       Git worktree per task: create, inspect, diff, merge, clean up
   validation/      authorized validation commands, runner, output filtering

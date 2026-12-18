@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 
 import { linkAbort, sleep } from '../core/agent/abort.js';
@@ -8,8 +9,10 @@ import type { AgentProvider } from '../core/agent/provider.js';
 import type { AgentRegistry } from '../core/agent/registry.js';
 import type { AgentResponse } from '../core/agent/response.js';
 import type { Logger } from '../core/logger.js';
+import type { Lease } from '../persistence/record-store.js';
 import {
   InMemoryWorkflowRunStore,
+  type ResumePoint,
   type StepAttemptRecord,
   type TransitionRecord,
   type WorkflowRunFailure,
@@ -92,7 +95,18 @@ export interface WorkflowRunOptions {
   /** Approval handler for this run, instead of the engine's. */
   readonly approvals?: ApprovalHandler;
   readonly runId?: string;
+  /**
+   * Called after every checkpoint (each saved state), in order. For derived
+   * records such as task state. Errors are logged and never fail the run.
+   */
+  readonly onCheckpoint?: (state: WorkflowRunState) => void | Promise<void>;
 }
+
+/** Options for `resume`. Workspace and working directory come from the stored run. */
+export type WorkflowResumeOptions = Pick<
+  WorkflowRunOptions,
+  'signal' | 'onEvent' | 'agentOverrides' | 'allowWrite' | 'approvals' | 'onCheckpoint'
+>;
 
 interface RunResultBase {
   readonly runId: string;
@@ -135,12 +149,125 @@ export class WorkflowEngine {
       });
     }
     const providers = this.#preflight(workflow, options);
+    const fingerprint = workflowFingerprint(workflow, providers);
 
     const runId = options.runId ?? (this.options.generateRunId ?? randomUUID)();
-    if (this.#active.has(runId)) {
-      throw new WorkflowError('CONFIGURATION_ERROR', `Run "${runId}" is already active`);
+    // #activate registers the run synchronously, so it can be canceled at once.
+    return this.#activate(runId, options, async (signal) => {
+      if (this.options.store && (await this.options.store.get(runId))) {
+        throw new WorkflowError(
+          'CONFIGURATION_ERROR',
+          `Run "${runId}" already exists; use resume()`,
+        );
+      }
+      // A workspace that cannot be created is a setup error: it throws, and no run starts.
+      const workspace = options.workspace
+        ? await this.#createWorkspace(workflow, options)
+        : undefined;
+      const workingDirectory = workspace?.workspace.path ?? options.workingDirectory;
+      const run = new WorkflowRun(workflow, parsed.data, runId, providers, signal, {
+        ...this.#runDependencies(options, fingerprint),
+        ...(workingDirectory !== undefined && { workingDirectory }),
+        ...(workspace && {
+          workspace: { ...workspace, cleanup: options.workspace?.cleanup ?? 'remove-if-unchanged' },
+        }),
+      });
+      return run.execute();
+    });
+  }
+
+  /**
+   * Continues an interrupted run (crash, killed process, lost approval
+   * handler) from its last checkpoint. Completed steps are not repeated:
+   * their outputs, visits, sessions and attempts come from the stored state.
+   * A step that had started but not finished runs again in the same visit.
+   *
+   * Refuses (`NOT_RESUMABLE`) a finished run, one without a checkpoint, or
+   * one whose workflow definition (or agent assignment) changed, since the
+   * stored step outputs would no longer mean the same thing.
+   */
+  async resume<TInput, TOutput>(
+    workflow: WorkflowDefinition<TInput, TOutput>,
+    runId: string,
+    options: WorkflowResumeOptions = {},
+  ): Promise<WorkflowRunResult<TOutput>> {
+    const state = await this.store.get(runId);
+    if (!state) throw new WorkflowError('RUN_NOT_FOUND', `No stored run "${runId}"`);
+    const refuse = (why: string) =>
+      new WorkflowError('NOT_RESUMABLE', `Run "${runId}" cannot be resumed: ${why}`);
+    if (isTerminal(state.status))
+      throw refuse(`it already ${state.status === 'canceled' ? 'was canceled' : state.status}`);
+    if (state.workflowId !== workflow.id)
+      throw refuse(`it belongs to workflow "${state.workflowId}"`);
+    if (!state.resumePoint || !state.definition) throw refuse('it has no checkpoint');
+    if (!workflow.steps.some((s) => s.id === state.resumePoint?.stepId)) {
+      throw refuse(`unknown step "${state.resumePoint.stepId}"`);
     }
-    // Register first, so the run can be canceled from the moment run() is called.
+    const input = workflow.inputSchema.safeParse(state.input);
+    if (!input.success) throw refuse('its stored input no longer matches the workflow input');
+    const workingDirectory = state.workspace?.path ?? state.workingDirectory;
+    const providers = this.#preflight(workflow, {
+      ...options,
+      ...(workingDirectory !== undefined && { workingDirectory }),
+    });
+    const fingerprint = workflowFingerprint(workflow, providers);
+    if (fingerprint !== state.definition.fingerprint) {
+      throw refuse('the workflow definition or agent assignment changed since it started');
+    }
+    let workspace: RunDependencies['workspace'];
+    if (state.workspace) {
+      if ('finalization' in state.workspace || !existsSync(state.workspace.path)) {
+        throw refuse(`its workspace ${state.workspace.path} is gone`);
+      }
+      const lifecycle = this.options.workspaces;
+      if (!lifecycle)
+        throw new WorkflowError('CONFIGURATION_ERROR', 'The engine has no workspace manager');
+      const { taskId, branch, path: dir, repositoryRoot, baseCommit } = state.workspace;
+      workspace = {
+        workspace: { taskId, branch, path: dir, repositoryRoot, baseCommit },
+        warnings: state.workspace.warnings,
+        lifecycle,
+        cleanup: state.workspace.cleanup ?? 'remove-if-unchanged',
+      };
+    }
+    return this.#activate(runId, options, (signal) => {
+      const run = new WorkflowRun(workflow, input.data, runId, providers, signal, {
+        ...this.#runDependencies(options, fingerprint),
+        ...(workingDirectory !== undefined && { workingDirectory }),
+        ...(workspace && { workspace }),
+        restore: state,
+      });
+      return run.execute();
+    });
+  }
+
+  #runDependencies(
+    options: Pick<WorkflowRunOptions, 'approvals' | 'onEvent' | 'onCheckpoint'>,
+    fingerprint: string,
+  ): RunDependencies {
+    return {
+      store: this.store,
+      approvals: options.approvals ?? this.options.approvals ?? denyAllApprovals,
+      now: this.options.now ?? (() => new Date()),
+      fingerprint,
+      ...(this.options.logger && { logger: this.options.logger }),
+      ...(options.onEvent && { onEvent: options.onEvent }),
+      ...(options.onCheckpoint && { onCheckpoint: options.onCheckpoint }),
+    };
+  }
+
+  /**
+   * Registers the run (so it can be canceled from the start) and holds the
+   * store's lease for it while it executes, so no other process runs it.
+   */
+  async #activate<T>(
+    runId: string,
+    options: Pick<WorkflowRunOptions, 'signal'>,
+    work: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    if (this.#active.has(runId)) {
+      throw new WorkflowError('RUN_LOCKED', `Run "${runId}" is already active`);
+    }
     const controller = new AbortController();
     const onAbort = () => {
       controller.abort(options.signal?.reason);
@@ -148,28 +275,26 @@ export class WorkflowEngine {
     if (options.signal?.aborted) onAbort();
     else options.signal?.addEventListener('abort', onAbort, { once: true });
     this.#active.set(runId, controller);
-
+    let lease: Lease | undefined;
     try {
-      // A workspace that cannot be created is a setup error: it throws, and no run starts.
-      const workspace = options.workspace
-        ? await this.#createWorkspace(workflow, options)
-        : undefined;
-      const workingDirectory = workspace?.workspace.path ?? options.workingDirectory;
-      const run = new WorkflowRun(workflow, parsed.data, runId, providers, controller.signal, {
-        store: this.options.store ?? (this.#defaultStore ??= new InMemoryWorkflowRunStore()),
-        approvals: options.approvals ?? this.options.approvals ?? denyAllApprovals,
-        now: this.options.now ?? (() => new Date()),
-        ...(this.options.logger && { logger: this.options.logger }),
-        ...(options.onEvent && { onEvent: options.onEvent }),
-        ...(workingDirectory !== undefined && { workingDirectory }),
-        ...(workspace && {
-          workspace: { ...workspace, cleanup: options.workspace?.cleanup ?? 'remove-if-unchanged' },
-        }),
-      });
-      return await run.execute();
+      try {
+        lease = await this.store.acquire?.(runId);
+      } catch (error) {
+        throw new WorkflowError(
+          'RUN_LOCKED',
+          `Run "${runId}" is locked: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      return await work(controller.signal);
     } finally {
       options.signal?.removeEventListener('abort', onAbort);
       this.#active.delete(runId);
+      await lease?.release().catch((error: unknown) => {
+        this.options.logger?.warn('Releasing the run lease failed', {
+          runId,
+          error: String(error),
+        });
+      });
     }
   }
 
@@ -187,6 +312,11 @@ export class WorkflowEngine {
   }
 
   /** The store used when none was injected (exposed for inspection). */
+  /** The registry agent steps run on (e.g. to look up provider capabilities). */
+  get agents(): AgentRegistry {
+    return this.options.agents;
+  }
+
   get store(): WorkflowRunStore {
     return this.options.store ?? (this.#defaultStore ??= new InMemoryWorkflowRunStore());
   }
@@ -309,6 +439,10 @@ export class WorkflowEngine {
 
 interface RunDependencies {
   readonly store: WorkflowRunStore;
+  readonly fingerprint: string;
+  readonly onCheckpoint?: (state: WorkflowRunState) => void | Promise<void>;
+  /** Stored state to continue from (`resume`). */
+  readonly restore?: WorkflowRunState;
   readonly approvals: ApprovalHandler;
   readonly now: () => Date;
   readonly logger?: Logger;
@@ -354,6 +488,8 @@ class WorkflowRun<TInput, TOutput> {
   readonly #createdAt: string;
   #updatedAt: string;
   #workspace: WorkflowRunState['workspace'];
+  #resumePoint: ResumePoint | undefined;
+  readonly #resumes: NonNullable<WorkflowRunState['resumes']>[number][] = [];
   readonly #steps: ReadonlyMap<string, WorkflowStep<TInput>>;
 
   constructor(
@@ -368,20 +504,52 @@ class WorkflowRun<TInput, TOutput> {
     this.#updatedAt = this.#createdAt;
     this.#steps = new Map(workflow.steps.map((s) => [s.id, s]));
     if (deps.workspace) {
-      this.#workspace = { ...deps.workspace.workspace, warnings: deps.workspace.warnings };
+      this.#workspace = {
+        ...deps.workspace.workspace,
+        warnings: deps.workspace.warnings,
+        cleanup: deps.workspace.cleanup,
+      };
+    }
+    const restore = deps.restore;
+    if (restore) {
+      this.#status = restore.status;
+      this.#createdAt = restore.createdAt;
+      this.#stepExecutions = restore.stepExecutions;
+      this.#currentStepId = restore.currentStepId;
+      this.#resumePoint = restore.resumePoint;
+      Object.assign(this.#outputs, restore.outputs);
+      Object.assign(this.#visits, restore.visits);
+      Object.assign(this.#sessions, restore.sessions);
+      this.#attempts.push(...restore.attempts);
+      this.#transitions.push(...restore.transitions);
+      this.#resumes.push(...(restore.resumes ?? []));
+      if (restore.workspace) this.#workspace = restore.workspace;
     }
   }
 
   async execute(): Promise<WorkflowRunResult<TOutput>> {
-    await this.#save();
-    if (this.deps.workspace) {
-      const { workspace, warnings } = this.deps.workspace;
-      this.#emit({ type: 'workspace-created', workspace, warnings });
-    }
     try {
+      const point = this.deps.restore ? this.#resumePoint : undefined;
+      if (point) {
+        this.#resumes.push({
+          at: this.#timestamp(),
+          fromStatus: this.#status,
+          stepId: point.stepId,
+        });
+        if (this.#status === 'running') await this.#save();
+        else await this.#setStatus('running');
+        this.#emit({ type: 'run-resumed', stepId: point.stepId, started: point.started });
+      } else {
+        await this.#save();
+        if (this.deps.workspace) {
+          const { workspace, warnings } = this.deps.workspace;
+          this.#emit({ type: 'workspace-created', workspace, warnings });
+        }
+        if (this.#canceled()) return await this.#finishCanceled();
+        await this.#setStatus('running');
+      }
       if (this.#canceled()) return await this.#finishCanceled();
-      await this.#setStatus('running');
-      return await this.#loop();
+      return await this.#loop(point);
     } catch (error) {
       // Defensive: an engine bug or store failure. Record it if we still can.
       if (isTerminal(this.#status)) throw error;
@@ -393,9 +561,11 @@ class WorkflowRun<TInput, TOutput> {
     }
   }
 
-  async #loop(): Promise<WorkflowRunResult<TOutput>> {
-    let stepId = this.workflow.start;
-    let arrivedVia: WorkflowContext<TInput>['failure'];
+  async #loop(start?: ResumePoint): Promise<WorkflowRunResult<TOutput>> {
+    let stepId = start?.stepId ?? this.workflow.start;
+    let arrivedVia: WorkflowContext<TInput>['failure'] = start?.arrivedVia;
+    // A step interrupted mid-way runs again in the same visit.
+    let reenter = start?.started === true;
 
     for (;;) {
       if (this.#canceled()) return this.#finishCanceled();
@@ -408,20 +578,30 @@ class WorkflowRun<TInput, TOutput> {
           stepId,
         });
       }
-      const visit = (this.#visits[stepId] ?? 0) + 1;
-      if (step.maxVisits !== undefined && visit > step.maxVisits) {
-        return this.#finishFailed({
-          code: 'STEP_LIMIT_EXCEEDED',
-          message: `Step "${stepId}" exceeded maxVisits (${step.maxVisits})`,
-          stepId,
-        });
+      let visit: number;
+      let firstAttempt = 1;
+      if (reenter) {
+        reenter = false;
+        visit = this.#visits[stepId] ?? 1;
+        const recorded = this.#attempts.filter((a) => a.stepId === stepId && a.visit === visit);
+        firstAttempt = Math.max(0, ...recorded.map((a) => a.attempt)) + 1;
+      } else {
+        visit = (this.#visits[stepId] ?? 0) + 1;
+        if (step.maxVisits !== undefined && visit > step.maxVisits) {
+          return this.#finishFailed({
+            code: 'STEP_LIMIT_EXCEEDED',
+            message: `Step "${stepId}" exceeded maxVisits (${step.maxVisits})`,
+            stepId,
+          });
+        }
       }
       this.#visits[stepId] = visit;
       this.#stepExecutions += 1;
       this.#currentStepId = stepId;
+      this.#resumePoint = { stepId, started: true, ...(arrivedVia && { arrivedVia }) };
       await this.#save();
 
-      const outcome = await this.#executeStep(step, visit, arrivedVia);
+      const outcome = await this.#executeStep(step, visit, arrivedVia, firstAttempt);
       if (outcome.kind === 'canceled') return this.#finishCanceled();
 
       let next: { to: string; reason: TransitionRecord['reason']; label?: string };
@@ -442,6 +622,10 @@ class WorkflowRun<TInput, TOutput> {
       this.#emit({ type: 'transition', from: stepId, ...next });
       if (next.to === END) return this.#finishWithResult();
       stepId = next.to;
+      // Checkpoint: the step's output and the transition are durable before
+      // anything else runs, so a resume never repeats a completed step.
+      this.#resumePoint = { stepId, started: false, ...(arrivedVia && { arrivedVia }) };
+      await this.#save();
     }
   }
 
@@ -498,11 +682,12 @@ class WorkflowRun<TInput, TOutput> {
     step: WorkflowStep<TInput>,
     visit: number,
     arrivedVia: WorkflowContext<TInput>['failure'],
+    firstAttempt = 1,
   ): Promise<StepOutcome> {
     const maxAttempts = step.retry?.maxAttempts ?? 1;
     const retryOn = step.retry?.retryOn?.bind(step.retry) ?? DEFAULT_RETRY_ON;
 
-    for (let attempt = 1; ; attempt += 1) {
+    for (let attempt = firstAttempt; ; attempt += 1) {
       if (this.#canceled()) return { kind: 'canceled' };
       this.#emit({ type: 'step-started', stepId: step.id, kind: step.kind, visit, attempt });
       const startedAt = this.#timestamp();
@@ -596,6 +781,8 @@ class WorkflowRun<TInput, TOutput> {
 
     let prompt: string;
     let promptContext: StepAttemptRecord['context'];
+    let freshSession = false;
+    let sessionFrom = step.sessionFrom;
     const built = await runAbortable(() => step.prompt(context), context.signal);
     if (built.kind === 'aborted') return { result: this.#abortResult(step, context.signal) };
     if (built.kind === 'error') {
@@ -606,11 +793,16 @@ class WorkflowRun<TInput, TOutput> {
     } else {
       prompt = built.value.text;
       promptContext = built.value.context;
+      freshSession = built.value.freshSession === true;
+      if (step.sessionFrom !== undefined && built.value.sessionFrom !== undefined) {
+        sessionFrom = built.value.sessionFrom;
+      }
     }
     const withContext = (outcome: AttemptOutcome): AttemptOutcome =>
       promptContext ? { ...outcome, context: promptContext } : outcome;
 
-    const session = step.sessionFrom === undefined ? undefined : this.#sessions[step.sessionFrom];
+    const session =
+      sessionFrom === undefined || freshSession ? undefined : this.#sessions[sessionFrom];
     let response: AgentResponse;
     try {
       response = await executeAgent(
@@ -831,6 +1023,7 @@ class WorkflowRun<TInput, TOutput> {
 
   async #finish(status: 'succeeded' | 'failed' | 'canceled'): Promise<void> {
     await this.#finalizeWorkspace(status);
+    this.#resumePoint = undefined;
     this.#finishedAt = this.#timestamp();
     await this.#setStatus(status);
     this.#emit({
@@ -887,6 +1080,7 @@ class WorkflowRun<TInput, TOutput> {
         return outputs[step.id] as T;
       },
       visits: (step) => visits[typeof step === 'string' ? step : step.id] ?? 0,
+      attempts: () => structuredClone(this.#attempts),
       session: (stepId) => {
         const session = this.#sessions[stepId];
         return session ? { ...session } : undefined;
@@ -919,7 +1113,17 @@ class WorkflowRun<TInput, TOutput> {
 
   async #save(): Promise<void> {
     this.#updatedAt = this.#timestamp();
-    await this.deps.store.save(this.#snapshot());
+    const snapshot = this.#snapshot();
+    await this.deps.store.save(snapshot);
+    if (!this.deps.onCheckpoint) return;
+    try {
+      await this.deps.onCheckpoint(snapshot);
+    } catch (error) {
+      this.deps.logger?.warn('Checkpoint listener failed', {
+        runId: this.runId,
+        error: String(error),
+      });
+    }
   }
 
   #snapshot(): WorkflowRunState {
@@ -938,6 +1142,13 @@ class WorkflowRun<TInput, TOutput> {
       transitions: [...this.#transitions],
       ...(this.#error && { error: this.#error }),
       ...(this.#workspace && { workspace: this.#workspace }),
+      ...(!this.#workspace &&
+        this.deps.workingDirectory !== undefined && {
+          workingDirectory: this.deps.workingDirectory,
+        }),
+      definition: { fingerprint: this.deps.fingerprint },
+      ...(this.#resumePoint && { resumePoint: this.#resumePoint }),
+      ...(this.#resumes.length > 0 && { resumes: [...this.#resumes] }),
       createdAt: this.#createdAt,
       updatedAt: this.#updatedAt,
       ...(this.#finishedAt !== undefined && { finishedAt: this.#finishedAt }),
@@ -1009,4 +1220,40 @@ function safeRetryOn(retryOn: (failure: StepFailure) => boolean, failure: StepFa
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Hash of everything that gives stored outputs their meaning: steps, kinds,
+ * permissions, agents, bounds and transition targets. Resuming requires the
+ * same fingerprint. (Prompts and code bodies cannot be compared; changing
+ * them between interruption and resume is the caller's responsibility.)
+ */
+export function workflowFingerprint(
+  workflow: WorkflowDefinition<unknown, unknown>,
+  providers: ReadonlyMap<string, AgentProvider>,
+): string {
+  const shape = {
+    id: workflow.id,
+    start: workflow.start,
+    maxStepExecutions: workflow.maxStepExecutions,
+    steps: workflow.steps.map((s) => ({
+      id: s.id,
+      kind: s.kind,
+      maxVisits: s.maxVisits ?? null,
+      maxAttempts: s.retry?.maxAttempts ?? 1,
+      onFailure: s.onFailure ?? null,
+      next:
+        typeof s.next === 'string' || s.next === undefined
+          ? (s.next ?? null)
+          : s.next.map((r) => [r.to, r.label ?? null]),
+      ...(s.kind === 'agent' && {
+        mode: s.mode,
+        agent: providers.get(s.id)?.id ?? null,
+        model: s.model ?? null,
+        structured: s.structured,
+        sessionFrom: s.sessionFrom ?? null,
+      }),
+    })),
+  };
+  return createHash('sha256').update(JSON.stringify(shape)).digest('hex');
 }

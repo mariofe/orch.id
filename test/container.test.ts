@@ -1,3 +1,8 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+import { FileWorkflowRunStore, InMemoryWorkflowRunStore } from '../src/persistence/run-store.js';
 import { describe, expect, it } from 'vitest';
 
 import { parseConfig } from '../src/config/config.js';
@@ -36,10 +41,26 @@ describe('createContainer', () => {
   });
 
   it('provides a workflow engine using the config default provider and a shared store', async () => {
-    const { workflows, runStore } = createContainer(parseConfig({ logLevel: 'error' }), {
-      processRunner: new FakeProcessRunner(() => ({})),
-    });
-    expect(workflows.store).toBe(runStore);
-    expect(await runStore.list()).toEqual([]);
+    const home = await mkdtemp(path.join(os.tmpdir(), 'harness-home-'));
+    try {
+      const { workflows, runStore, tasks } = createContainer(parseConfig({ logLevel: 'error' }), {
+        processRunner: new FakeProcessRunner(() => ({})),
+        harnessHome: home,
+      });
+      expect(workflows.store).toBe(runStore);
+      expect(runStore).toBeInstanceOf(FileWorkflowRunStore);
+      expect(await runStore.list()).toEqual([]);
+      expect(await tasks.list()).toEqual([]);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps state in memory when configured', () => {
+    const { runStore } = createContainer(
+      parseConfig({ logLevel: 'error', persistence: { backend: 'memory' } }),
+      { processRunner: new FakeProcessRunner(() => ({})) },
+    );
+    expect(runStore).toBeInstanceOf(InMemoryWorkflowRunStore);
   });
 });

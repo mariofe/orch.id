@@ -17,6 +17,8 @@ export type * from './orchestration/events.js';
 export * from './orchestration/orchestrator.js';
 export * from './orchestration/state-machine.js';
 export * from './persistence/run-store.js';
+export * from './persistence/record-store.js';
+export * from './persistence/atomic-file.js';
 export * from './providers/claude-code/claude-code-provider.js';
 export * from './providers/codex/codex-provider.js';
 export * from './providers/mock/mock-provider.js';

@@ -200,6 +200,21 @@ export const CorrectionRequestSchema = z.object({
   source: z.enum(['validation', 'review']),
   /** Findings, formatted for the correcting agent. */
   feedback: z.string(),
+  /**
+   * Every correction round so far, this one last: what was tried and why it
+   * failed. Kept in the run state, so it survives compaction and resumes.
+   */
+  rounds: z
+    .array(
+      z.object({
+        attempt: z.number().int().positive(),
+        /** Whose code the findings are about: `implementation` or `correction N`. */
+        after: z.string(),
+        source: z.enum(['validation', 'review']),
+        summary: z.string().max(1000),
+      }),
+    )
+    .default([]),
 });
 export type CorrectionRequest = z.output<typeof CorrectionRequestSchema>;
 
