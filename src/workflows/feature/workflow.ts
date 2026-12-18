@@ -9,14 +9,12 @@ import type { RunWorkspace } from '../../workspace/lifecycle.js';
 import { defineWorkflow } from '../define.js';
 import { stepsFor } from '../steps.js';
 import { END, StepError, WorkflowError, type WorkflowContext } from '../workflow.js';
-import {
-  correctorPrompt,
-  formatReviewFeedback,
-  formatValidationForCorrection,
-  implementerPrompt,
-  plannerPrompt,
-  reviewerPrompt,
-} from './prompts.js';
+import { ContextBuilder } from '../../context/builder.js';
+import type { ProjectKnowledgeStore } from '../../context/knowledge.js';
+import type { AgentRole } from '../../context/types.js';
+import type { GitClient } from '../../workspace/git.js';
+import { buildFeaturePrompt } from './context.js';
+import { formatReviewFeedback, formatValidationForCorrection } from './prompts.js';
 import {
   BLOCKING_SEVERITIES,
   ChangeSnapshotSchema,
@@ -77,6 +75,15 @@ export interface FeatureWorkflowOptions {
   readonly maxDiffChars?: number;
   /** Identity of the harness's per-round commits on the task branch. */
   readonly commitAuthor?: { readonly name: string; readonly email: string };
+  /**
+   * Context assembly. Default: a new ContextBuilder with default budgets, no
+   * project knowledge and no on-demand repository state.
+   */
+  readonly context?: {
+    readonly builder?: ContextBuilder;
+    readonly git?: GitClient;
+    readonly knowledge?: ProjectKnowledgeStore;
+  };
 }
 
 const DEFAULT_TIMEOUTS: Readonly<Record<FeatureRole | 'validation', number>> = {
@@ -127,6 +134,14 @@ export function createFeatureWorkflow(options: FeatureWorkflowOptions) {
   const author = options.commitAuthor ?? DEFAULT_AUTHOR;
   const { runner, plan: validationPlan } = options.validation;
   const { workspaces } = options;
+  const contextDeps = {
+    builder: options.context?.builder ?? new ContextBuilder(),
+    continueImplementationSession: continueSession,
+    ...(options.context?.git && { git: options.context.git }),
+    ...(options.context?.knowledge && { knowledge: options.context.knowledge }),
+  };
+  const promptFor = (role: AgentRole) => (ctx: Parameters<typeof buildFeaturePrompt>[1]) =>
+    buildFeaturePrompt(role, ctx, contextDeps);
   const rounds = maxCorrections + 1;
 
   const step = stepsFor(FeatureInputSchema);
@@ -140,7 +155,7 @@ export function createFeatureWorkflow(options: FeatureWorkflowOptions) {
     output: ImplementationPlanSchema,
     retry: { maxAttempts: 2 },
     timeoutMs: timeouts.planner,
-    prompt: (ctx) => plannerPrompt(ctx.input.requirements),
+    prompt: promptFor('planner'),
     next: 'implement',
   });
 
@@ -153,7 +168,7 @@ export function createFeatureWorkflow(options: FeatureWorkflowOptions) {
     // Only rate limits are retried: a write step may have partly applied changes.
     retry: { maxAttempts: 2, delayMs: 30_000, retryOn: (f) => f.code === 'RATE_LIMITED' },
     timeoutMs: timeouts.implementer,
-    prompt: (ctx) => implementerPrompt(ctx.input.requirements, ctx.require(plan)),
+    prompt: promptFor('implementer'),
     next: 'validate',
   });
 
@@ -225,15 +240,10 @@ export function createFeatureWorkflow(options: FeatureWorkflowOptions) {
     // One re-review per round if the review skipped acceptance criteria.
     maxVisits: rounds * 2,
     timeoutMs: timeouts.reviewer,
-    // No sessionFrom: always a fresh session. The prompt is built only from
-    // the requirements, the plan, Git's diff and the validation report.
-    prompt: (ctx) =>
-      reviewerPrompt({
-        requirements: ctx.input.requirements,
-        plan: ctx.require(plan),
-        changes: ctx.require(snapshot),
-        validation: ctx.require(validate),
-      }),
+    // No sessionFrom: always a fresh session. The reviewer profile admits
+    // only requirements, acceptance criteria, repository state (Git's diff),
+    // execution results and project knowledge; never implementer/corrector output.
+    prompt: promptFor('reviewer'),
     next: 'review-decision',
   });
 
@@ -333,8 +343,7 @@ export function createFeatureWorkflow(options: FeatureWorkflowOptions) {
     retry: { maxAttempts: 2, delayMs: 30_000, retryOn: (f) => f.code === 'RATE_LIMITED' },
     timeoutMs: timeouts.corrector,
     ...(continueSession && { sessionFrom: 'implement' }),
-    prompt: (ctx) =>
-      correctorPrompt(ctx.input.requirements, ctx.require(plan), ctx.require(prepareCorrection)),
+    prompt: promptFor('corrector'),
     next: 'validate',
   });
 

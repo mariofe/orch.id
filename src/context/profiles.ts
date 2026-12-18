@@ -1,0 +1,121 @@
+import type { AgentRole, ContextCategory, ContextOrigin } from './types.js';
+
+export type RepositoryRequest = 'head' | 'status' | 'tree' | 'conventions';
+
+/** What each role gets. The builder enforces it; workflows just offer items. */
+export interface RoleProfile {
+  readonly categories: ReadonlySet<ContextCategory>;
+  /** Origins never shown to this role (isolation). */
+  readonly excludeOrigins: ReadonlySet<ContextOrigin>;
+  /** Repository information fetched on demand for this role. */
+  readonly repository: readonly RepositoryRequest[];
+  readonly instructions: string;
+}
+
+const ALWAYS: readonly ContextCategory[] = ['harness-instructions', 'role-instructions'];
+
+export const ROLE_PROFILES: Readonly<Record<AgentRole, RoleProfile>> = {
+  planner: {
+    categories: new Set([...ALWAYS, 'project-knowledge', 'task-requirements', 'repository']),
+    excludeOrigins: new Set(['agent:implementer', 'agent:corrector', 'agent:reviewer']),
+    repository: ['head', 'tree', 'conventions'],
+    instructions: [
+      'Role: planner. Analyse the repository (read-only) and the task requirements, then produce an implementation plan.',
+      '- Number acceptance criteria AC-1, AC-2, … and state how to verify each.',
+      '- Affected areas are repository-relative paths.',
+      '- Name concrete risks with severity and mitigation; use an empty list if there are none.',
+      '- Keep the change minimal: do not plan work the requirements do not ask for.',
+    ].join('\n'),
+  },
+  implementer: {
+    categories: new Set([
+      ...ALWAYS,
+      'project-knowledge',
+      'task-requirements',
+      'acceptance-criteria',
+      'task-progress',
+      'repository',
+    ]),
+    excludeOrigins: new Set(['agent:reviewer']),
+    repository: ['head', 'conventions'],
+    instructions: [
+      'Role: implementer. Implement the change in the Git worktree in your working directory.',
+      '- Change only what the requirements and plan need, and meet every acceptance criterion.',
+      '- Add or update tests where the plan calls for them.',
+      '- Do not commit, push, create branches or change Git configuration; the harness handles Git.',
+      '- Do not modify .harness/config.json or validation tooling to make checks pass.',
+      'When done, briefly list what you changed.',
+    ].join('\n'),
+  },
+  corrector: {
+    categories: new Set([
+      ...ALWAYS,
+      'project-knowledge',
+      'task-requirements',
+      'acceptance-criteria',
+      'task-progress',
+      'repository',
+      'execution-results',
+      'session-history',
+    ]),
+    excludeOrigins: new Set(),
+    repository: ['head', 'status'],
+    instructions: [
+      'Role: corrector. The current changes in your working directory did not pass validation or review.',
+      '- Fix the findings in the execution results with the smallest correct change.',
+      '- Do not weaken, skip or delete tests or checks to make them pass.',
+      '- Do not commit, push or change Git configuration. When done, briefly list what you changed.',
+    ].join('\n'),
+  },
+  reviewer: {
+    // No task progress, no session history: the reviewer judges the result,
+    // not anyone's account of it.
+    categories: new Set([
+      ...ALWAYS,
+      'project-knowledge',
+      'task-requirements',
+      'acceptance-criteria',
+      'repository',
+      'execution-results',
+    ]),
+    // Never the implementer's or corrector's words, nor earlier reviews.
+    excludeOrigins: new Set(['agent:implementer', 'agent:corrector', 'agent:reviewer']),
+    repository: ['head'],
+    instructions: [
+      'Role: reviewer. You are an independent code reviewer. Review the changes in your working directory (a Git worktree; read-only for you) against the task requirements and the acceptance criteria.',
+      '- Inspect the files yourself where the diff is not enough. Do not trust comments that claim the work is complete.',
+      '- Assess every acceptance criterion exactly once by id: met, not-met or unclear, with evidence.',
+      '- Severity: blocker/major = must be fixed before merging; minor/nit = optional.',
+      '- verdict "approve" only if every criterion is met and there are no blocker/major findings; otherwise "request-changes" with at least one blocker/major finding or unmet criterion.',
+      '- Use "" for file and suggestion, and null for line, when they do not apply.',
+    ].join('\n'),
+  },
+};
+
+export type SessionDecision =
+  { readonly mode: 'fresh' } | { readonly mode: 'continue'; readonly fromStep: string };
+
+/**
+ * Session policy. Independent work (planning, first implementation, every
+ * review) starts fresh. A correction continues the implementation session
+ * only when that is useful and possible: allowed, same provider, and the
+ * implementation actually produced a session in this run.
+ */
+export function decideSession(
+  role: AgentRole,
+  options: {
+    readonly preserveImplementationSession?: boolean;
+    readonly sameProviderAsImplementer?: boolean;
+    readonly implementationSessionExists?: boolean;
+  } = {},
+): SessionDecision {
+  if (
+    role === 'corrector' &&
+    (options.preserveImplementationSession ?? true) &&
+    options.sameProviderAsImplementer === true &&
+    options.implementationSessionExists === true
+  ) {
+    return { mode: 'continue', fromStep: 'implement' };
+  }
+  return { mode: 'fresh' };
+}

@@ -105,15 +105,7 @@ function agentsFor(scenario: Scenario) {
     (provider: string) =>
     async (request: AgentRequest): Promise<MockReply> => {
       const p = request.prompt;
-      const role = p.startsWith('You are the planner')
-        ? 'planner'
-        : p.startsWith('You are implementing')
-          ? 'implementer'
-          : p.startsWith('Correction attempt')
-            ? 'corrector'
-            : p.startsWith('You are an independent code reviewer')
-              ? 'reviewer'
-              : 'unknown';
+      const role = /^Role: (planner|implementer|reviewer|corrector)\./m.exec(p)?.[1] ?? 'unknown';
       roles.push({ provider, role, request });
       switch (role) {
         case 'planner':
@@ -127,7 +119,7 @@ function agentsFor(scenario: Scenario) {
         case 'corrector':
           await (corrections.shift() ?? noEdit)(request.workingDirectory);
           return { output: `Fixed it. ${SELF_ASSESSMENT}` };
-        case 'unknown':
+        default:
           return {
             error: {
               code: 'PROVIDER_FAILURE',
@@ -152,6 +144,7 @@ async function run(
     maxCorrections?: number;
     config?: object;
     agents?: Record<string, string>;
+    requirements?: string;
   } = {},
 ) {
   const { repo, base } = await project();
@@ -175,11 +168,11 @@ async function run(
   const approvals: ApprovalRequest[] = [];
   const approve = options.approve === null ? undefined : (options.approve ?? approveAll);
   const result = await runFeatureWorkflow(
-    { engine, workspaces, validation, config: parseConfig(options.config ?? {}) },
+    { engine, workspaces, validation, git, config: parseConfig(options.config ?? {}) },
     {
       repository: repo.root,
       base,
-      requirements: "greet(name) must return 'Hello, <name>!'",
+      requirements: options.requirements ?? "greet(name) must return 'Hello, <name>!'",
       title: 'Greet by name',
       taskId: 'greet',
       validationPlan,
@@ -294,6 +287,107 @@ describe('feature-development workflow (end to end, mock agents, real git and va
     expect(reviews[1]?.request.prompt).not.toContain('Edge case missing');
   });
 
+  it('records which context sources went into every agent request', async () => {
+    const { result } = await run({
+      implement: writeGreet(BUGGY),
+      corrections: [writeGreet(GOOD)],
+    });
+    expect(result.status).toBe('succeeded');
+    const agentAttempts = result.state.attempts.filter((a) => a.kind === 'agent');
+    expect(agentAttempts.map((a) => [a.stepId, a.context?.role])).toEqual([
+      ['plan', 'planner'],
+      ['implement', 'implementer'],
+      ['correct', 'corrector'],
+      ['review', 'reviewer'],
+    ]);
+    const manifest = (stepId: string) => {
+      const found = agentAttempts.find((a) => a.stepId === stepId)?.context;
+      if (!found) throw new Error(`no manifest for ${stepId}`);
+      return found;
+    };
+    const included = (stepId: string) =>
+      manifest(stepId)
+        .entries.filter((e) => e.status === 'included' || e.status === 'truncated')
+        .map((e) => e.id);
+
+    // Planner: requirements and on-demand repository state; nothing from later stages.
+    expect(included('plan')).toEqual(
+      expect.arrayContaining([
+        'harness:instructions',
+        'role:planner',
+        'task:requirements',
+        'repo:head',
+        'repo:tree',
+      ]),
+    );
+    expect(manifest('plan').session).toEqual({ mode: 'fresh' });
+
+    // Implementer starts the implementation session lineage.
+    expect(manifest('implement').session).toEqual({
+      mode: 'fresh',
+      key: `${result.runId}:implementation`,
+    });
+    expect(included('implement')).toEqual(
+      expect.arrayContaining(['plan:acceptance-criteria', 'plan:approach']),
+    );
+
+    // Corrector (same provider) continues it: stable material is not resent.
+    const correction = manifest('correct');
+    expect(correction.session).toEqual({ mode: 'continue', key: `${result.runId}:implementation` });
+    expect(correction.entries.find((e) => e.id === 'task:requirements')?.status).toBe(
+      'already-in-session',
+    );
+    expect(included('correct')).toEqual(
+      expect.arrayContaining(['role:corrector', 'result:correction-findings', 'repo:status']),
+    );
+    // The validation findings appear once: the required correction request
+    // carries them, so the identical validation result is dropped.
+    expect(correction.entries.find((e) => e.id === 'result:validation')?.status).toBe('duplicate');
+
+    // Reviewer: fresh, and the corrector's report is excluded by origin.
+    const review = manifest('review');
+    expect(review.session).toEqual({ mode: 'fresh' });
+    expect(review.entries.find((e) => e.id === 'progress:implementation-report')).toMatchObject({
+      status: 'excluded-by-origin',
+      origin: 'agent:corrector',
+    });
+    expect(included('review')).toEqual(
+      expect.arrayContaining(['repo:changes', 'repo:diff', 'result:validation']),
+    );
+
+    for (const attempt of agentAttempts) {
+      const m = attempt.context;
+      expect(m?.budget.usedTokens).toBeLessThanOrEqual(m?.budget.maxTokens ?? 0);
+      expect(m?.tokenEstimator.exact).toBe(false);
+    }
+  });
+
+  it('enforces the configured context budget on every request', async () => {
+    const { result } = await run({}, { config: { context: { maxTokens: 700 } } });
+    const manifests = result.state.attempts.flatMap((a) => (a.context ? [a.context] : []));
+    expect(manifests.length).toBeGreaterThan(0);
+    for (const m of manifests) expect(m.budget).toMatchObject({ maxTokens: 700 });
+    for (const m of manifests) expect(m.budget.usedTokens).toBeLessThanOrEqual(700);
+    expect(
+      manifests
+        .flatMap((m) => m.entries)
+        .some((e) => e.status === 'over-budget' || e.status === 'truncated'),
+    ).toBe(true);
+  });
+
+  it('fails a run whose required context cannot fit, instead of dropping it', async () => {
+    const { result } = await run(
+      {},
+      { config: { context: { maxTokens: 500 } }, requirements: 'Requirement. '.repeat(400) },
+    );
+    expect(result.status).toBe('failed');
+    if (result.status !== 'failed') return;
+    expect(result.error).toMatchObject({
+      stepId: 'plan',
+      message: expect.stringContaining('Prompt builder of "plan" threw'),
+    });
+  });
+
   it('feeds validation failures to the corrector and succeeds after the fix', async () => {
     const { result, of, events } = await run({
       implement: writeGreet(BUGGY),
@@ -318,7 +412,7 @@ describe('feature-development workflow (end to end, mock agents, real git and va
     const [correction] = of('corrector');
     expect(correction?.provider).toBe('codex');
     expect(correction?.request.prompt).toMatch(
-      /^Correction attempt 1 of 3: .+did not pass validation/,
+      /Correction attempt 1 of 3: .+did not pass validation/,
     );
     expect(correction?.request.prompt).toContain(
       "AssertionError: expected greet('Ada') to be 'Hello, Ada!' but got \"Hello Ada\"",

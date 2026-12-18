@@ -6,7 +6,7 @@ export * from './core/logger.js';
 export * from './core/redact.js';
 export * from './config/config.js';
 export * from './container.js';
-export type * from './context/context-provider.js';
+export * from './context/index.js';
 export type * from './infrastructure/process/process-runner.js';
 export {
   ExecaProcessRunner,

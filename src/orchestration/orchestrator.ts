@@ -329,6 +329,12 @@ type AttemptResult =
 
 type StepOutcome = AttemptResult;
 
+interface AttemptOutcome {
+  readonly result: AttemptResult;
+  readonly agent?: StepAttemptRecord['agent'];
+  readonly context?: StepAttemptRecord['context'];
+}
+
 const DEFAULT_RETRY_ON = (failure: StepFailure): boolean =>
   failure.retryable || failure.code === 'INVALID_OUTPUT' || failure.code === 'INVALID_RESPONSE';
 
@@ -509,10 +515,12 @@ class WorkflowRun<TInput, TOutput> {
       };
       let result: AttemptResult;
       let agentInfo: StepAttemptRecord['agent'];
+      let contextManifest: StepAttemptRecord['context'];
       try {
         const executed = await this.#attempt(step, context);
         result = executed.result;
         agentInfo = executed.agent;
+        contextManifest = executed.context;
       } finally {
         timeout.dispose();
       }
@@ -528,6 +536,7 @@ class WorkflowRun<TInput, TOutput> {
         finishedAt: this.#timestamp(),
         ...(result.kind === 'failed' && { failure: result.failure }),
         ...(agentInfo && { agent: agentInfo }),
+        ...(contextManifest && { context: contextManifest }),
       });
 
       if (result.kind === 'canceled') return result;
@@ -562,7 +571,7 @@ class WorkflowRun<TInput, TOutput> {
   async #attempt(
     step: WorkflowStep<TInput>,
     context: StepContext<TInput>,
-  ): Promise<{ result: AttemptResult; agent?: StepAttemptRecord['agent'] }> {
+  ): Promise<AttemptOutcome> {
     switch (step.kind) {
       case 'agent':
         return this.#agentAttempt(step, context);
@@ -578,7 +587,7 @@ class WorkflowRun<TInput, TOutput> {
   async #agentAttempt(
     step: AgentStep<TInput, unknown>,
     context: StepContext<TInput>,
-  ): Promise<{ result: AttemptResult; agent?: StepAttemptRecord['agent'] }> {
+  ): Promise<AttemptOutcome> {
     const provider = this.providers.get(step.id);
     const workingDirectory = this.deps.workingDirectory;
     if (!provider || workingDirectory === undefined) {
@@ -586,11 +595,20 @@ class WorkflowRun<TInput, TOutput> {
     }
 
     let prompt: string;
-    try {
-      prompt = step.prompt(context);
-    } catch (error) {
-      return { result: stepError(`Prompt builder of "${step.id}" threw`, error) };
+    let promptContext: StepAttemptRecord['context'];
+    const built = await runAbortable(() => step.prompt(context), context.signal);
+    if (built.kind === 'aborted') return { result: this.#abortResult(step, context.signal) };
+    if (built.kind === 'error') {
+      return { result: stepError(`Prompt builder of "${step.id}" threw`, built.error) };
     }
+    if (typeof built.value === 'string') {
+      prompt = built.value;
+    } else {
+      prompt = built.value.text;
+      promptContext = built.value.context;
+    }
+    const withContext = (outcome: AttemptOutcome): AttemptOutcome =>
+      promptContext ? { ...outcome, context: promptContext } : outcome;
 
     const session = step.sessionFrom === undefined ? undefined : this.#sessions[step.sessionFrom];
     let response: AgentResponse;
@@ -618,7 +636,7 @@ class WorkflowRun<TInput, TOutput> {
     } catch (error) {
       // executeAgent rejects only for request problems (e.g. an empty prompt).
       const failure = AgentExecutionError.from(error, 'INVALID_REQUEST').toInfo();
-      return { result: { kind: 'failed', failure: { ...failure, retryable: false } } };
+      return withContext({ result: { kind: 'failed', failure: { ...failure, retryable: false } } });
     }
 
     if (response.sessionId !== undefined) {
@@ -632,13 +650,13 @@ class WorkflowRun<TInput, TOutput> {
     };
 
     if (response.status !== 'succeeded') {
-      if (this.#canceled()) return { result: { kind: 'canceled' }, agent };
-      return { result: { kind: 'failed', failure: response.error }, agent };
+      if (this.#canceled()) return withContext({ result: { kind: 'canceled' }, agent });
+      return withContext({ result: { kind: 'failed', failure: response.error }, agent });
     }
     const raw = step.structured ? response.structuredOutput : response.output;
     const parsed = step.outputSchema.safeParse(raw);
     if (!parsed.success) {
-      return {
+      return withContext({
         result: {
           kind: 'failed',
           failure: {
@@ -649,9 +667,9 @@ class WorkflowRun<TInput, TOutput> {
           },
         },
         agent,
-      };
+      });
     }
-    return { result: { kind: 'succeeded', output: parsed.data }, agent };
+    return withContext({ result: { kind: 'succeeded', output: parsed.data }, agent });
   }
 
   async #toolAttempt(
@@ -869,6 +887,10 @@ class WorkflowRun<TInput, TOutput> {
         return outputs[step.id] as T;
       },
       visits: (step) => visits[typeof step === 'string' ? step : step.id] ?? 0,
+      session: (stepId) => {
+        const session = this.#sessions[stepId];
+        return session ? { ...session } : undefined;
+      },
     };
   }
 

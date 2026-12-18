@@ -1,3 +1,6 @@
+import { ContextBuilder } from '../../context/builder.js';
+import type { ProjectKnowledgeStore } from '../../context/knowledge.js';
+import { HeuristicTokenCounter } from '../../context/tokens.js';
 import type { HarnessConfig } from '../../config/config.js';
 import { HarnessError } from '../../core/errors.js';
 import type { ApprovalHandler } from '../../orchestration/approvals.js';
@@ -86,8 +89,14 @@ export interface FeatureRunDependencies {
   readonly engine: WorkflowEngine;
   readonly workspaces: FeatureWorkspacePort;
   readonly validation: ValidationRunner;
-  /** Defaults for agents, models and maxCorrections. */
+  /** Defaults for agents, models, maxCorrections and context budgets. */
   readonly config?: HarnessConfig;
+  /** Enables on-demand repository state in prompts (head, status, file list). */
+  readonly git?: GitClient;
+  /** Persistent project knowledge to offer agents. */
+  readonly knowledge?: ProjectKnowledgeStore;
+  /** Overrides the builder made from `config.context` (one per run by default). */
+  readonly contextBuilder?: ContextBuilder;
 }
 
 export interface FeatureRunOptions {
@@ -114,6 +123,16 @@ export interface FeatureRunOptions {
   >;
 }
 
+/** A ContextBuilder with the configured budgets (defaults without config). */
+export function contextBuilderFromConfig(config?: HarnessConfig): ContextBuilder {
+  if (!config) return new ContextBuilder();
+  return new ContextBuilder({
+    counter: new HeuristicTokenCounter(config.context.charsPerToken),
+    budget: { maxTokens: config.context.maxTokens, categories: config.context.categories },
+    roleBudgets: config.context.roles,
+  });
+}
+
 /** Runs the feature-development workflow in a new isolated workspace. */
 export async function runFeatureWorkflow(
   deps: FeatureRunDependencies,
@@ -128,6 +147,11 @@ export async function runFeatureWorkflow(
     models: definedOnly({ ...defaults?.models, ...options.models }),
     ...(maxCorrections !== undefined && { maxCorrections }),
     ...options.workflowOptions,
+    context: {
+      builder: deps.contextBuilder ?? contextBuilderFromConfig(deps.config),
+      ...(deps.git && { git: deps.git }),
+      ...(deps.knowledge && { knowledge: deps.knowledge }),
+    },
   });
   return deps.engine.run(
     workflow,

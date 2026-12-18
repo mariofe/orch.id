@@ -227,6 +227,29 @@ output (filtered and truncated), parsed diagnostics, and the path to the full lo
 Logs default to `~/.codexclaude-harness/validation-logs`. Commands you write in your
 own code can use `ValidationPlan.fromCode([...])` directly.
 
+### Context management
+
+Agent prompts are assembled by a `ContextBuilder` from categorized items: harness and
+role instructions, project knowledge, requirements, acceptance criteria, progress,
+repository state, execution results and (for continued sessions only) session history.
+Each role sees only what its profile allows. For example, the reviewer never sees the
+implementer's output. Repository content and agent output are framed as untrusted data,
+and secrets and sensitive environment values are removed. Budgets are configurable,
+and token counts are estimated. Every agent attempt records a manifest of which
+sources were included, deduplicated, superseded, excluded or dropped for budget:
+
+```json
+{
+  "context": {
+    "maxTokens": 24000,
+    "categories": { "repository": 8000 },
+    "roles": { "reviewer": { "maxTokens": 40000 } }
+  }
+}
+```
+
+Inspect manifests in `result.state.attempts[i].context`.
+
 ## Development
 
 | Command             | What it does                                     |
@@ -246,7 +269,7 @@ src/
   config/          Zod-validated configuration
   providers/       Claude Code and Codex adapters + registry
   infrastructure/  subprocess execution (execa)
-  context/         repository context gathering
+  context/         context assembly: roles, budgets, sanitizing, manifests
   persistence/     workflow run state (in-memory store)
   workflows/       workflow and step definitions
   workspace/       Git worktree per task: create, inspect, diff, merge, clean up

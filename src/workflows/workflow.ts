@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { AgentErrorCode } from '../core/agent/errors.js';
 import type { AgentExecutionMode } from '../core/agent/request.js';
 import { HarnessError } from '../core/errors.js';
+import type { ContextManifest } from '../context/types.js';
 import type { RunWorkspace } from '../workspace/lifecycle.js';
 
 /**
@@ -110,6 +111,8 @@ export interface WorkflowContext<TInput> {
   output<T>(step: StepRef<T>): T | undefined;
   /** Like `output`, but throws if the step has not produced output yet. */
   require<T>(step: StepRef<T>): T;
+  /** The provider session an agent step produced in this run, if any. */
+  session(stepId: string): { readonly providerId: string; readonly sessionId: string } | undefined;
   /** How many times a step has been entered in this run. */
   visits(step: StepRef<unknown> | string): number;
   /** Directory agent steps run in (the task worktree when the run has a workspace). */
@@ -165,6 +168,13 @@ interface StepBase<TInput, TOut> extends StepRef<TOut> {
   readonly onFailure?: string;
 }
 
+/** A prompt with the record of the context that went into it. */
+export interface AgentPrompt {
+  readonly text: string;
+  readonly context?: ContextManifest;
+}
+export type AgentPromptResult = string | AgentPrompt;
+
 export interface AgentStep<TInput, TOut> extends StepBase<TInput, TOut> {
   readonly kind: 'agent';
   /** Provider id; falls back to the workflow's, then the engine's default agent. */
@@ -176,7 +186,11 @@ export interface AgentStep<TInput, TOut> extends StepBase<TInput, TOut> {
   readonly structured: boolean;
   /** Continue the agent session of an earlier agent step (same provider). */
   readonly sessionFrom?: string;
-  prompt(context: StepContext<TInput>): string;
+  /**
+   * Builds the prompt. May be async, and may return the context manifest of a
+   * `ContextBuilder` build, which the engine records with the attempt.
+   */
+  prompt(context: StepContext<TInput>): AgentPromptResult | Promise<AgentPromptResult>;
 }
 
 export interface ToolStep<TInput, TOut> extends StepBase<TInput, TOut> {

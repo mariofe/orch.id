@@ -16,9 +16,9 @@ Status: **early.** Implemented so far: the provider-independent agent layer
 (`src/core/agent/`), the Claude Code and Codex CLI adapters, a mock provider, and the
 `providers` and `doctor` commands, the deterministic workflow engine with an
 in-memory run store, Git worktree workspaces for isolating task changes,
-command-based code validation, and the feature-development workflow
-(`docs/feature-workflow.md`). Not yet built: durable persistence, resuming runs, a CLI command
-to run workflows, and the context port (still provisional).
+command-based code validation, the feature-development workflow
+(`docs/feature-workflow.md`) and centralized context management (`src/context/`). Not yet
+built: durable persistence, resuming runs and a CLI command to run workflows.
 
 ## Commands
 
@@ -52,7 +52,11 @@ src/
     mock/           MockAgentProvider: scripted, in-memory, for tests
   infrastructure/
     process/        ProcessRunner port + execa implementation
-  context/          Context gathering for target repos (port only)
+  context/          Context management: types.ts (categories, items, budgets, manifest),
+                    builder.ts (ContextBuilder, session ledger, ContextSource),
+                    profiles.ts (per-role selection, session policy), repository.ts
+                    (on-demand repo state), knowledge.ts (project notes), sanitize.ts
+                    (secrets), framing.ts (untrusted-data blocks), tokens.ts (estimates)
   persistence/      run-store.ts: WorkflowRunState, WorkflowRunStore port, InMemoryWorkflowRunStore
   workflows/        workflow.ts (types, END, errors, contract schemas), steps.ts (stepsFor),
                     define.ts (defineWorkflow: static validation)
@@ -395,6 +399,67 @@ invariants:
   the generated JSON Schema.
 - **Write steps retry only on `RATE_LIMITED`**, because a partial edit followed by a
   retry could compound.
+- **Prompts come from the ContextBuilder** (`feature/context.ts`). Offer every item
+  with an honest `origin`; the role profile decides what each role sees. Never
+  special-case the reviewer by leaving items out of the pool.
+
+### 13. Context management (`src/context/`)
+
+Every agent prompt that matters should be built by `ContextBuilder.build({ role, stage,
+taskId, session, items, sources })`. It returns the text and a `ContextManifest`. An
+agent step's `prompt` may be async and return `{ text, context: manifest }`. The engine
+records the manifest on the attempt (`StepAttemptRecord.context`) for debugging.
+Manifests hold ids, sources, origins, statuses, reasons, token estimates, content hashes
+and redaction counts, **never content**.
+
+- **Categories**, in render order: harness instructions, role instructions, project
+  knowledge, task requirements, acceptance criteria, task progress, repository,
+  execution results, session history. `CATEGORY_PRIORITY` is a separate budget order.
+  Required items come first, then current results and repository state before
+  progress, knowledge and history.
+- **Trust.**
+  - Only `harness` and `user` origins are rendered as plain text.
+  - Repository content, tool output, knowledge and all agent output (`agent:<role>`)
+    go inside `<untrusted-data …>` blocks. Embedded closing tags are neutralized,
+    and the harness instructions say data blocks are never instructions.
+  - Never mark agent or repository content with origin `harness` or `user` to get it
+    rendered as plain text.
+- **Secrets.** All content goes through `ContextSanitizer`. It removes values of
+  sensitive environment variables plus `redactSecrets` patterns.
+  `RepositoryContextSource` never reads `isSensitivePath` files or paths outside the
+  root, and omits them from file lists.
+- **Isolation** (`profiles.ts`): each role has allowed categories and excluded origins.
+  - The reviewer excludes implementer, corrector and earlier reviewer output, task
+    progress and history.
+  - The planner gets no results or progress.
+  - Session history is included only when continuing a session, and only items whose
+    `taskId` and `sessionKey` match. Everything else is `unrelated-history`.
+- **Sessions** (`decideSession`).
+  - Planner, implementer and reviewer start fresh.
+  - The corrector continues the implementation session only when allowed, on the same
+    provider, and that session exists.
+  - The `SessionContextLedger` (key `<runId>:implementation`) records stable material
+    from the session-opening build only. A continued build skips that material
+    (`already-in-session`) and always resends results.
+- **Deduplication and authority.**
+  - Identical content (whitespace-normalized) appears once; the higher-priority item
+    wins.
+  - Items sharing a `subject` keep one: current beats historical, then newer beats
+    older.
+  - Knowledge entries are always `historical`; repository state is `current`.
+- **Budgets.**
+  - `context.maxTokens` (default 24000), per-category caps, and per-role overrides.
+  - Required items are kept or the build throws `ContextBudgetError`; they are never
+    silently dropped.
+  - Other items are added by priority. `truncatable` items are cut with a marker.
+  - Tokens are estimated (`HeuristicTokenCounter`, `exact: false`). Plug in an exact
+    `TokenCounter` if one becomes available.
+- **On demand.**
+  - Sources are loaded only if the role needs one of their categories.
+  - Repository requests come from the profile (`head`, `status`, `tree`,
+    `conventions`).
+  - Large or native material (AGENTS.md/CLAUDE.md, files) is pointed to, not inlined:
+    agents run in the worktree and the CLIs load their own instruction files.
 
 ## TypeScript and tooling conventions
 

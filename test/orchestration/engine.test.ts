@@ -845,6 +845,58 @@ describe('WorkflowEngine: agent selection and permissions', () => {
     expect(agent.calls[1]?.request.timeoutMs).not.toBe(45 * 60_000);
   });
 
+  it('accepts async prompts with a context manifest and records it with the attempt', async () => {
+    const manifest = {
+      role: 'implementer' as const,
+      stage: 'second',
+      session: { mode: 'fresh' as const },
+      budget: { maxTokens: 1000, usedTokens: 10 },
+      tokenEstimator: { name: 'heuristic', exact: false },
+      entries: [],
+      builtAt: '2026-12-18T00:00:00.000Z',
+    };
+    const seen: unknown[] = [];
+    const first = step.agent({ id: 'first', prompt: () => 'one' });
+    const second = step.agent({
+      id: 'second',
+      prompt: async (ctx) => {
+        seen.push(ctx.session('first'), ctx.session('missing'));
+        await Promise.resolve();
+        return { text: 'two', context: manifest };
+      },
+    });
+    const workflow = defineWorkflow({
+      id: 'ctx',
+      input: Input,
+      output: z.unknown(),
+      steps: [first, second],
+      result: () => null,
+    });
+    const { engine, agent, runOptions } = setup({
+      fallbackReply: { output: 'ok', sessionId: 'sess-1' },
+    });
+    const result = await engine.run(workflow, { task: 't' }, runOptions());
+
+    expect(agent.calls.map((c) => c.request.prompt)).toEqual(['one', 'two']);
+    expect(seen).toEqual([{ providerId: agent.id, sessionId: 'sess-1' }, undefined]);
+    expect(result.state.attempts.map((a) => a.context)).toEqual([undefined, manifest]);
+  });
+
+  it('fails the step when an async prompt builder rejects', async () => {
+    const broken = step.agent({ id: 'broken', prompt: () => Promise.reject(new Error('budget')) });
+    const workflow = defineWorkflow({
+      id: 'broken',
+      input: Input,
+      output: z.unknown(),
+      steps: [broken],
+      result: () => null,
+    });
+    const { engine, agent, runOptions } = setup({ fallbackReply: { output: 'ok' } });
+    const result = await engine.run(workflow, { task: 't' }, runOptions());
+    expect(result.status).toBe('failed');
+    expect(agent.calls).toHaveLength(0);
+  });
+
   it('uses a per-run approval handler over the engine default', async () => {
     const { engine, runOptions } = setup({ replies: [riskyPlan, implemented] });
     const result = await engine.run(

@@ -3,6 +3,8 @@ import path from 'node:path';
 
 import { z } from 'zod';
 
+import { AGENT_ROLES, CONTEXT_CATEGORIES } from '../context/types.js';
+
 import { ConfigError } from '../core/errors.js';
 
 export const DEFAULT_CONFIG_FILE = 'harness.config.json';
@@ -71,6 +73,32 @@ export const HarnessConfigSchema = z.strictObject({
       /** Limits of the filtered output given to agents, per command. */
       maxOutputLines: z.number().int().min(10).max(1000).default(60),
       maxOutputChars: z.number().int().min(500).max(100_000).default(6000),
+    })
+    .prefault({}),
+  context: z
+    .strictObject({
+      /** Estimated-token budget per agent prompt. */
+      maxTokens: z.number().int().min(500).max(1_000_000).default(24_000),
+      /** Optional caps per category, e.g. { "repository": 8000 }. */
+      categories: z
+        .partialRecord(z.enum(CONTEXT_CATEGORIES), z.number().int().positive())
+        .default({}),
+      /** Per-role overrides of maxTokens / categories. */
+      roles: z
+        .partialRecord(
+          z.enum(AGENT_ROLES),
+          z.strictObject({
+            maxTokens: z.number().int().min(500).max(1_000_000).optional(),
+            categories: z
+              .partialRecord(z.enum(CONTEXT_CATEGORIES), z.number().int().positive())
+              .optional(),
+          }),
+        )
+        .default({}),
+      /** Characters per token for the estimate (lower = more conservative). */
+      charsPerToken: z.number().min(1).max(10).default(3.5),
+      /** Project knowledge notes. Default: ~/.codexclaude-harness/knowledge. */
+      knowledgeDirectory: z.string().min(1).optional(),
     })
     .prefault({}),
   featureWorkflow: z

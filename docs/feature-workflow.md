@@ -51,6 +51,9 @@ plan ─► implement ─► validate ──passed──► snapshot ─► revi
     the diff as Git reports it, and the validation results.
   - It never sees the implementer's or corrector's messages or self-assessment.
   - It runs read-only.
+  - The context builder enforces this. The reviewer's role profile excludes output
+    from the implementer, the corrector and earlier reviews, and each review's
+    manifest records those items as `excluded-by-origin`.
 - **Fixed permissions.** Planner and reviewer are read-only; implementer and
   corrector can write, and only inside the worktree.
 - **Integrity.** The commit presented for approval is the one that was validated
@@ -147,6 +150,14 @@ Per run, `agents`, `models` and `maxCorrections` options override the config.
 `workflowOptions` sets step timeouts (defaults: planner 15 min, implementer 45 min,
 reviewer 15 min, corrector 30 min, validation 60 min), the diff size given to the
 reviewer (60 000 characters) and the commit author.
+
+Prompt context follows the `context` config block (see the README). Pass `git` (and
+optionally a `knowledge` store) in the run dependencies so prompts include current
+repository state and project notes. The corrector continues the implementer's
+session only when both roles use the same provider; it is then sent only what is new.
+Each agent attempt's manifest is in `result.state.attempts[i].context`. A prompt
+whose required context (instructions, requirements, acceptance criteria, current
+findings) exceeds the budget fails the step rather than being cut.
 
 ## Outcomes
 

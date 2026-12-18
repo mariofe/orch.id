@@ -11,6 +11,9 @@ import { AgentRegistry } from './core/agent/registry.js';
 import type { ApprovalHandler } from './orchestration/approvals.js';
 import { WorkflowEngine } from './orchestration/orchestrator.js';
 import { InMemoryWorkflowRunStore, type WorkflowRunStore } from './persistence/run-store.js';
+import type { ContextBuilder } from './context/builder.js';
+import { FileProjectKnowledgeStore, type ProjectKnowledgeStore } from './context/knowledge.js';
+import { contextBuilderFromConfig } from './workflows/feature/run.js';
 import { FileValidationTrustStore, type ValidationTrustStore } from './validation/authorization.js';
 import { ValidationRunner } from './validation/runner.js';
 import { GitClient } from './workspace/git.js';
@@ -31,6 +34,9 @@ export interface Container {
   readonly workspaces: WorkspaceManager;
   readonly validation: ValidationRunner;
   readonly validationTrust: ValidationTrustStore;
+  readonly knowledge: ProjectKnowledgeStore;
+  /** A new ContextBuilder with the configured budgets (one per run keeps session ledgers apart). */
+  createContextBuilder(): ContextBuilder;
 }
 
 export interface ContainerOverrides {
@@ -42,6 +48,7 @@ export interface ContainerOverrides {
   /** Base directory for harness data outside repositories. Default ~/.codexclaude-harness. */
   readonly harnessHome?: string;
   readonly validationTrust?: ValidationTrustStore;
+  readonly knowledge?: ProjectKnowledgeStore;
   /** Decides workflow approval gates. Default: reject everything. */
   readonly approvals?: ApprovalHandler;
 }
@@ -97,6 +104,13 @@ export function createContainer(
       path.resolve(config.validation.trustFile ?? path.join(home, 'trusted-validation.json')),
     );
 
+  const knowledge =
+    overrides.knowledge ??
+    new FileProjectKnowledgeStore(
+      path.resolve(config.context.knowledgeDirectory ?? path.join(home, 'knowledge')),
+    );
+  const createContextBuilder = () => contextBuilderFromConfig(config);
+
   const runStore = overrides.runStore ?? new InMemoryWorkflowRunStore();
   const workflows = new WorkflowEngine({
     agents,
@@ -118,5 +132,7 @@ export function createContainer(
     workspaces,
     validation,
     validationTrust,
+    knowledge,
+    createContextBuilder,
   };
 }

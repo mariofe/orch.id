@@ -1,3 +1,4 @@
+import type { ContextManifest } from '../context/types.js';
 import type { RunWorkspace, WorkspaceFinalization } from '../workspace/lifecycle.js';
 import type { AgentExecutionMode } from '../core/agent/request.js';
 import type { TokenUsage } from '../core/agent/response.js';
@@ -21,6 +22,8 @@ export interface StepAttemptRecord {
     readonly sessionId?: string;
     readonly usage?: TokenUsage;
   };
+  /** Which context sources went into the agent prompt (agent steps using a ContextBuilder). */
+  readonly context?: ContextManifest;
 }
 
 export interface TransitionRecord {
