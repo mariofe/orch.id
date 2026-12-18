@@ -34,3 +34,4 @@ export * from './validation/index.js';
 export * from './workflows/feature/index.js';
 export * from './memory/index.js';
 export * from './persistence/cancellation.js';
+export * from './evaluation/index.js';

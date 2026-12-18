@@ -229,9 +229,6 @@ function buildDevelopmentWorkflow<TOutput>(
   variant: DevelopmentVariant,
   output: z.ZodType<TOutput>,
 ) {
-  if (variant.review && !variant.plan) {
-    throw new WorkflowError('INVALID_DEFINITION', 'A review needs a plan with acceptance criteria');
-  }
   const maxCorrections = options.maxCorrections ?? DEFAULT_MAX_CORRECTIONS;
   if (
     !Number.isInteger(maxCorrections) ||
@@ -388,7 +385,15 @@ function buildDevelopmentWorkflow<TOutput>(
     description: 'Deterministic interpretation of the review',
     output: ReviewDecisionSchema,
     maxVisits: rounds * 2,
-    run: (ctx) => decideReview(ctx.require(plan), ctx.require(review), ctx.require(validate)),
+    run: (ctx) =>
+      decideReview(
+        // Criteria given with the task take precedence over the planner's.
+        ctx.input.acceptanceCriteria
+          ? { acceptanceCriteria: ctx.input.acceptanceCriteria }
+          : ctx.require(plan),
+        ctx.require(review),
+        ctx.require(validate),
+      ),
     next: [
       { to: 'final-check', label: 'approved', when: (d) => d.outcome === 'approved' },
       { to: 'review', label: 'review incomplete', when: (d) => d.outcome === 'review-invalid' },
@@ -524,7 +529,14 @@ function buildDevelopmentWorkflow<TOutput>(
   return defineWorkflow({
     id: variant.id,
     description: variant.description,
-    input: FeatureInputSchema,
+    // A review without a planner assesses the criteria given with the task.
+    input:
+      variant.review && !variant.plan
+        ? FeatureInputSchema.refine((input) => input.acceptanceCriteria !== undefined, {
+            error: `The ${variant.id} workflow reviews against given acceptance criteria; none were given`,
+            path: ['acceptanceCriteria'],
+          })
+        : FeatureInputSchema,
     output,
     steps,
     // plan, implement, final-check, final-approval + per round at most:
@@ -552,9 +564,27 @@ function buildDevelopmentWorkflow<TOutput>(
 
 export type FeatureWorkflow = ReturnType<typeof createFeatureWorkflow>;
 
+/**
+ * A development workflow with any combination of stages (for experiments such
+ * as benchmarks). The invariants are the same as for the named variants: a
+ * review follows passing validation, a review without a planner needs given
+ * acceptance criteria, and approval is decided only by the approval handler.
+ */
+export function createDevelopmentWorkflow(
+  options: Omit<FeatureWorkflowOptions, 'validation'> & {
+    readonly validation?: FeatureWorkflowOptions['validation'];
+  },
+  variant: DevelopmentVariant,
+) {
+  if (variant.review && !variant.validation) {
+    throw new WorkflowError('INVALID_DEFINITION', 'A review needs validation to pass first');
+  }
+  return buildDevelopmentWorkflow(options, variant, DevelopmentResultSchema);
+}
+
 /** Deterministic: checks the review covers the plan and agrees with validation. */
 export function decideReview(
-  plan: ImplementationPlan,
+  plan: Pick<ImplementationPlan, 'acceptanceCriteria'>,
   review: Review,
   validation: ValidationRunReport,
 ): ReviewDecision {

@@ -74,7 +74,7 @@ export const ValidationRunReportSchema = z.object({
   cwd: z.string(),
   logDirectory: z.string(),
   plan: z.object({
-    source: z.enum(['code', 'project-config', 'suggested']),
+    source: z.enum(['code', 'project-config', 'suggested', 'benchmark']),
     authorization: z.enum(['code', 'trust-store', 'approved']),
     fingerprint: z.string(),
   }),

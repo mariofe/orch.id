@@ -9,8 +9,9 @@ software-development workflows across repositories.
 > `feature`, `review`, `architect`), isolated Git worktrees per task, command-based
 > validation, independent review, reviewed project memory, and durable task state with
 > resume and cancel, and explainable routing of tasks to workflows, providers and
-> models with fallbacks and budgets. See [docs/feature-workflow.md](docs/feature-workflow.md),
-> [docs/task-state.md](docs/task-state.md) and [docs/routing.md](docs/routing.md).
+> models with fallbacks and budgets, plus a benchmark framework to compare strategies.
+> See [docs/feature-workflow.md](docs/feature-workflow.md), [docs/task-state.md](docs/task-state.md),
+> [docs/routing.md](docs/routing.md) and [docs/evaluation.md](docs/evaluation.md).
 
 ## Requirements
 
@@ -38,21 +39,22 @@ it with Git yourself.
 
 ## Commands
 
-| Command                    | What it does                                                                       | Writes code?     |
-| -------------------------- | ---------------------------------------------------------------------------------- | ---------------- |
-| `harness init`             | Proposes `.harness/config.json` and project memory; writes only what you approve   | `.harness/` only |
-| `harness run "task"`       | Picks the workflow from the request (see [routing](docs/routing.md)), then runs it | depends          |
-| `harness route "task"`     | Dry run: which category, workflow, providers, models and budget, and why           | no               |
-| `harness quick "task"`     | One agent makes a small change and commits it on a task branch                     | worktree         |
-| `harness fix "task"`       | Implement → validate → bounded corrections until validation passes                 | worktree         |
-| `harness feature "task"`   | Plan → implement → validate → independent review → corrections → your approval     | worktree         |
-| `harness review [focus]`   | Independent, read-only review of existing changes                                  | no               |
-| `harness architect "task"` | Proposal → independent critique → revision, as Markdown                            | no               |
-| `harness status [task]`    | Active and completed tasks, or one task in detail                                  | no               |
-| `harness resume <task>`    | Continues an interrupted or paused task from its last checkpoint                   |                  |
-| `harness cancel <task>`    | Stops a running or paused task; keeps its worktree                                 | no               |
-| `harness diff <task>`      | A task's changes against its base commit                                           | no               |
-| `harness doctor`           | Provider CLIs, rate-limit cooldowns, project config, validation trust, roles       | no               |
+| Command                     | What it does                                                                                     | Writes code?     |
+| --------------------------- | ------------------------------------------------------------------------------------------------ | ---------------- |
+| `harness init`              | Proposes `.harness/config.json` and project memory; writes only what you approve                 | `.harness/` only |
+| `harness run "task"`        | Picks the workflow from the request (see [routing](docs/routing.md)), then runs it               | depends          |
+| `harness route "task"`      | Dry run: which category, workflow, providers, models and budget, and why                         | no               |
+| `harness quick "task"`      | One agent makes a small change and commits it on a task branch                                   | worktree         |
+| `harness fix "task"`        | Implement → validate → bounded corrections until validation passes                               | worktree         |
+| `harness feature "task"`    | Plan → implement → validate → independent review → corrections → your approval                   | worktree         |
+| `harness review [focus]`    | Independent, read-only review of existing changes                                                | no               |
+| `harness architect "task"`  | Proposal → independent critique → revision, as Markdown                                          | no               |
+| `harness status [task]`     | Active and completed tasks, or one task in detail                                                | no               |
+| `harness resume <task>`     | Continues an interrupted or paused task from its last checkpoint                                 |                  |
+| `harness cancel <task>`     | Stops a running or paused task; keeps its worktree                                               | no               |
+| `harness diff <task>`       | A task's changes against its base commit                                                         | no               |
+| `harness doctor`            | Provider CLIs, rate-limit cooldowns, project config, validation trust, roles                     | no               |
+| `harness bench run <suite>` | Compares strategies on benchmark tasks with hidden checks (see [evaluation](docs/evaluation.md)) | snapshots only   |
 
 Task ids can be shortened to any unique prefix. Every command has `--help` with
 examples; most have `--json` for scripting. Every task command also takes
@@ -220,6 +222,24 @@ the role falls back to the next listed provider. Timeouts and other failures nev
 switch providers. Budgets stop a task as failed before it exceeds them; a repository
 can only lower them, and `routing.limits` caps even your flags. Everything is in
 [docs/routing.md](docs/routing.md).
+
+### Benchmarks
+
+`harness bench` runs benchmark tasks under several strategies, each run in a fresh
+snapshot of the task's commit, and compares them. The strategies range from one agent
+alone to the complete multi-agent workflow, and also vary session reuse and context
+budget. Hidden acceptance and regression checks run only after the agents have exited,
+in a separate checkout. Success is decided by those commands, not by a model.
+
+```sh
+harness bench check suite.json --trust     # read the commands, then trust them
+harness bench run suite.json -n 5          # writes report.md and report.json
+```
+
+The report gives completion, first-pass and regression rates with 95% intervals,
+criteria met, time, LLM calls, tokens, corrections and human interventions. It also
+says, for each strategy, whether it beat the baseline and at what cost. Suite format,
+metrics and isolation are covered in [docs/evaluation.md](docs/evaluation.md).
 
 Permissions, session handling, structured output, error codes and known limitations
 of each CLI are covered in [docs/providers.md](./docs/providers.md).

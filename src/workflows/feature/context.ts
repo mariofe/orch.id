@@ -274,27 +274,37 @@ function taskItems(role: AgentRole, ctx: StepContext<FeatureInput>): ContextItem
     },
   ];
 
+  const given = ctx.input.acceptanceCriteria;
+  if (given) {
+    items.push({
+      id: 'task:acceptance-criteria',
+      category: 'acceptance-criteria',
+      source: 'user:acceptance-criteria',
+      origin: 'user',
+      required: true,
+      content: formatCriteria(given),
+    });
+  }
   const plan = ctx.output(PLAN);
   if (plan) {
-    items.push(
-      {
+    // Given criteria are authoritative; the planner's are shown only without them.
+    if (!given) {
+      items.push({
         id: 'plan:acceptance-criteria',
         category: 'acceptance-criteria',
         source: 'step:plan',
         origin: 'agent:planner',
         required: true,
-        content: plan.acceptanceCriteria
-          .map((c) => `- ${c.id}: ${c.description} (verify: ${c.verification})`)
-          .join('\n'),
-      },
-      {
-        id: 'plan:approach',
-        category: 'task-progress',
-        source: 'step:plan',
-        origin: 'agent:planner',
-        content: formatPlan(plan),
-      },
-    );
+        content: formatCriteria(plan.acceptanceCriteria),
+      });
+    }
+    items.push({
+      id: 'plan:approach',
+      category: 'task-progress',
+      source: 'step:plan',
+      origin: 'agent:planner',
+      content: formatPlan(plan),
+    });
   }
 
   const correction = ctx.output(CORRECTION);
@@ -396,4 +406,10 @@ function validationSummary(report: ValidationRunReport): string {
         `- ${r.id} (${r.kind}): ${r.status}${r.exitCode === undefined ? '' : `, exit ${String(r.exitCode)}`}`,
     )
     .join('\n')}`;
+}
+
+function formatCriteria(
+  criteria: readonly { id: string; description: string; verification: string }[],
+): string {
+  return criteria.map((c) => `- ${c.id}: ${c.description} (verify: ${c.verification})`).join('\n');
 }

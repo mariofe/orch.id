@@ -20,7 +20,7 @@ import {
  * - `project-config`: a repository's `.harness/config.json` (untrusted);
  * - `suggested`: detected from repository files (untrusted).
  */
-export type ValidationPlanSource = 'code' | 'project-config' | 'suggested';
+export type ValidationPlanSource = 'code' | 'project-config' | 'suggested' | 'benchmark';
 
 /** Not exported: only this module can construct plans. */
 const PLAN_TOKEN = Symbol('validation-plan');

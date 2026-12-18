@@ -223,6 +223,28 @@ export const FeatureInputSchema = z.object({
   requirements: z.string().trim().min(1).max(20_000),
   /** Short title for branch names and commits. */
   title: z.string().trim().min(1).max(120).optional(),
+  /**
+   * Acceptance criteria given with the task (e.g. by a benchmark). When
+   * present they are what the reviewer assesses, instead of the planner's.
+   */
+  acceptanceCriteria: z
+    .array(AcceptanceCriterionSchema)
+    .min(1)
+    .max(20)
+    .superRefine((criteria, ctx) => {
+      const ids = new Set<string>();
+      criteria.forEach((c, i) => {
+        if (!ACCEPTANCE_CRITERION_ID.test(c.id) || ids.has(c.id)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [i, 'id'],
+            message: 'must be a unique id like AC-1',
+          });
+        }
+        ids.add(c.id);
+      });
+    })
+    .optional(),
 });
 export type FeatureInput = z.output<typeof FeatureInputSchema>;
 

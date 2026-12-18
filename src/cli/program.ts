@@ -2,6 +2,7 @@ import { Command } from 'commander';
 
 import { loadConfig } from '../config/config.js';
 import { createContainer, type Container } from '../container.js';
+import { registerBenchCommand } from './commands/bench.js';
 import { registerDoctorCommand } from './commands/doctor.js';
 import {
   registerCancelCommand,
@@ -47,6 +48,7 @@ Examples:
   $ harness init                                   set up validation commands and project memory
   $ harness run "Fix the crash on empty carts"     classify, pick the workflow and providers, run it
   $ harness route "Add CSV export" --json          dry run: what run would choose, and why
+  $ harness bench run suite.json -n 5              compare strategies on benchmark tasks
   $ harness quick "Fix the typo in the README"     one agent, one commit on a task branch
   $ harness fix "Dates are off by one in reports"  implement, validate, correct (bounded)
   $ harness feature "Add CSV export" --provider codex
@@ -94,6 +96,7 @@ export function createProgram(deps: ProgramDependencies): Command {
   registerCancelCommand(program, ctx);
   registerDiffCommand(program, ctx);
   registerRouteCommand(program, ctx);
+  registerBenchCommand(program, ctx);
   registerDoctorCommand(program, ctx);
   registerProvidersCommand(program, ctx);
 

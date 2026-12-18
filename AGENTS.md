@@ -23,7 +23,9 @@ compaction (`src/persistence/`, `docs/task-state.md`), and the CLI workflows
 (`init`, `quick`, `fix`, `feature`, `review`, `architect`, `status`, `resume`,
 `cancel`, `diff`, `doctor`) with layered settings, and routing of tasks to workflows,
 providers and models with fallbacks and run budgets (`src/routing/`,
-`docs/routing.md`, `run` and `route` commands). Not yet built: a SQLite store.
+`docs/routing.md`, `run` and `route` commands), and a benchmark framework comparing
+strategies on tasks with hidden checks (`src/evaluation/`, `docs/evaluation.md`,
+`bench` command). Not yet built: a SQLite store.
 
 ## Commands
 
@@ -92,6 +94,14 @@ src/
                     availability.ts (candidate checks), cooldowns.ts (rate-limit
                     cooldowns), fallback-provider.ts (FallbackAgentProvider), router.ts
                     (TaskRouter, RoutingDecision, StoredRouting), explain.ts (text output)
+  evaluation/       suite.ts (benchmark suite schema, loading, fingerprint), strategies.ts
+                    (strategy specs, built-ins, context strategies), snapshot.ts (private
+                    clones), evaluate.ts (deterministic checks, baselines, criteria,
+                    regressions), runner.ts (BenchmarkRunner, ContaminationMonitor),
+                    results.ts (results.json schema), stats.ts (Wilson, Newcombe,
+                    seeded order), report.ts (aggregation, verdicts), markdown.ts,
+                    judge.ts (optional supplementary LLM judge), prepare.ts
+                    (authorization, static suite checks, environment)
   workspace/        git.ts (GitClient, forbidden subcommands), repository.ts (detect, status),
                     changes.ts (changed files, diff, line counts), manager.ts
                     (WorkspaceManager), lifecycle.ts (port used by the engine)
@@ -104,7 +114,7 @@ src/
                     progress), routing.ts (routing flags, routeTask, dry-run output),
                     format.ts (human output), commands/ (run.ts: quick, fix, feature,
                     review, architect, run, route; manage.ts: init, status, resume,
-                    cancel, diff; doctor.ts; providers.ts)
+                    cancel, diff; bench.ts; doctor.ts; providers.ts)
   container.ts      Composition root: the only place concrete classes are chosen
   index.ts          Public library exports
 test/               Vitest tests, mirroring src/
@@ -112,6 +122,7 @@ test/               Vitest tests, mirroring src/
   fixtures/         Real-shaped CLI output (JSONL) for adapter tests
 docs/providers.md   Provider setup, permissions, limitations: READ before touching adapters
 docs/routing.md     Categories, rules, classifier, fallbacks, budgets (user documentation)
+docs/evaluation.md  Benchmark suites, strategies, isolation, metrics (user documentation)
 docs/spikes/        Superseded pre-project prototypes; not compiled, safe to delete
 ```
 
@@ -476,6 +487,10 @@ invariants:
   the generated JSON Schema.
 - **Write steps retry only on `RATE_LIMITED`**, because a partial edit followed by a
   retry could compound.
+- **Given criteria win.** `FeatureInput.acceptanceCriteria` (e.g. from a benchmark), when
+  present, is what reviewers assess and what agents see as criteria; the planner's are
+  then omitted. A review without a planner requires them (input refinement), and
+  `createDevelopmentWorkflow` refuses a review without validation.
 - **Prompts come from the ContextBuilder** (`feature/context.ts`). Offer every item
   with an honest `origin`; the role profile decides what each role sees. Never
   special-case the reviewer by leaving items out of the pool.
@@ -649,6 +664,41 @@ that explains itself (sources, scores, origins, candidate checks, problems);
   accumulates across resumes (`WorkflowRunState.activeMs`). A budget failure is
   `BUDGET_EXCEEDED`, not retryable, and never routed to `onFailure`. Tokens and cost
   count only reported usage; one attempt can overshoot.
+
+### 17. Evaluation (`src/evaluation/`)
+
+User documentation: `docs/evaluation.md`. Keep these invariants:
+
+- **Deterministic scoring.** Completion, criteria, regressions and first-pass success
+  come only from command exit codes run by the evaluator. A run counts as completed
+  only if the workflow delivered (succeeded or reached approval) and the checks pass.
+  The LLM judge is supplementary: it never feeds `outcome`. Report it separately,
+  with its agreement with the checks.
+- **Hidden material stays hidden.**
+  - Hidden files and checks are used only in `evaluateCommit`, after `engine.run`
+    returned, in a checkout outside the agent work root.
+  - Never put hidden paths, names or contents into prompts or context items.
+  - Keep evaluation logs in the results directory.
+  - `assertSeparated` and `ContaminationMonitor` must stay in the run path.
+  - Runs are sequential: a concurrent agent could see another run's evaluation
+    checkout.
+- **Isolation.** Every run gets a fresh `--no-hardlinks` clone without a remote. The
+  source repository is only read. Snapshots never fetch, and URLs are refused.
+- **No automatic approval.** Benchmarks defer approval gates and count them as
+  interventions. Never add an approver that grants them.
+- **Authorization.** A task's visible and hidden commands are authorized together
+  (`authorizeBenchmarkTask`: trust store or explicit approval), like repository
+  validation. The suite never names executables for agents, permissions or tools.
+- **Fair comparisons.**
+  - Every strategy gets the same requirements and acceptance criteria.
+  - Order is a seeded interleaved shuffle.
+  - Verdicts need intervals that exclude zero and `MIN_RUNS_FOR_VERDICT` runs, and
+    always state cost ratios.
+  - Built-in strategies name a provider only when the strategy is about that
+    provider.
+- **Reproducible and resumable.** `results.json` is written atomically after every
+  run with the suite fingerprint (which covers hidden files) and the settings. Resume
+  refuses mismatches.
 
 ## TypeScript and tooling conventions
 
