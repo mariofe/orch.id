@@ -1,5 +1,6 @@
 import { ContextBuilder } from '../../context/builder.js';
 import type { ProjectKnowledgeStore } from '../../context/knowledge.js';
+import type { ProjectMemoryManager } from '../../memory/store.js';
 import { HeuristicTokenCounter } from '../../context/tokens.js';
 import type { HarnessConfig } from '../../config/config.js';
 import { HarnessError } from '../../core/errors.js';
@@ -95,6 +96,8 @@ export interface FeatureRunDependencies {
   readonly git?: GitClient;
   /** Persistent project knowledge to offer agents. */
   readonly knowledge?: ProjectKnowledgeStore;
+  /** Project memory (`.harness/` in the repository, read at the base commit). Needs `git`. */
+  readonly memory?: ProjectMemoryManager;
   /** Overrides the builder made from `config.context` (one per run by default). */
   readonly contextBuilder?: ContextBuilder;
 }
@@ -151,6 +154,8 @@ export async function runFeatureWorkflow(
       builder: deps.contextBuilder ?? contextBuilderFromConfig(deps.config),
       ...(deps.git && { git: deps.git }),
       ...(deps.knowledge && { knowledge: deps.knowledge }),
+      ...(deps.memory && { memory: deps.memory }),
+      ...(deps.config && { maxTaskRecords: deps.config.memory.maxTaskRecordsInContext }),
     },
   });
   return deps.engine.run(

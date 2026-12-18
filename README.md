@@ -250,6 +250,17 @@ sources were included, deduplicated, superseded, excluded or dropped for budget:
 
 Inspect manifests in `result.state.attempts[i].context`.
 
+### Project memory
+
+Each managed repository can keep reviewed project memory in `.harness/`: purpose,
+stack, architecture, constraints, conventions, limitations, recurring problems,
+architectural decisions (with timestamp, rationale, source and status) and completed
+task summaries. `runProjectInit` has a read-only agent propose initial memory, which
+you review before anything is written. Later changes are structured updates that you
+approve. Memory never holds secrets, code or conversations. Memory that the repository
+has moved past is flagged as outdated, and memory never repeats or overrides
+AGENTS.md/CLAUDE.md. See [docs/project-memory.md](docs/project-memory.md).
+
 ## Development
 
 | Command             | What it does                                     |
@@ -270,6 +281,7 @@ src/
   providers/       Claude Code and Codex adapters + registry
   infrastructure/  subprocess execution (execa)
   context/         context assembly: roles, budgets, sanitizing, manifests
+  memory/          project memory in .harness/: reviewed updates, staleness, init
   persistence/     workflow run state (in-memory store)
   workflows/       workflow and step definitions
   workspace/       Git worktree per task: create, inspect, diff, merge, clean up

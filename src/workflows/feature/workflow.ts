@@ -11,6 +11,8 @@ import { stepsFor } from '../steps.js';
 import { END, StepError, WorkflowError, type WorkflowContext } from '../workflow.js';
 import { ContextBuilder } from '../../context/builder.js';
 import type { ProjectKnowledgeStore } from '../../context/knowledge.js';
+import type { ContextItem } from '../../context/types.js';
+import type { ProjectMemoryManager } from '../../memory/store.js';
 import type { AgentRole } from '../../context/types.js';
 import type { GitClient } from '../../workspace/git.js';
 import { buildFeaturePrompt } from './context.js';
@@ -83,6 +85,8 @@ export interface FeatureWorkflowOptions {
     readonly builder?: ContextBuilder;
     readonly git?: GitClient;
     readonly knowledge?: ProjectKnowledgeStore;
+    readonly memory?: ProjectMemoryManager;
+    readonly maxTaskRecords?: number;
   };
 }
 
@@ -139,6 +143,11 @@ export function createFeatureWorkflow(options: FeatureWorkflowOptions) {
     continueImplementationSession: continueSession,
     ...(options.context?.git && { git: options.context.git }),
     ...(options.context?.knowledge && { knowledge: options.context.knowledge }),
+    ...(options.context?.memory && { memory: options.context.memory }),
+    ...(options.context?.maxTaskRecords !== undefined && {
+      maxTaskRecords: options.context.maxTaskRecords,
+    }),
+    memoryCache: new Map<string, Promise<ContextItem[]>>(),
   };
   const promptFor = (role: AgentRole) => (ctx: Parameters<typeof buildFeaturePrompt>[1]) =>
     buildFeaturePrompt(role, ctx, contextDeps);

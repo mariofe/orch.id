@@ -2,6 +2,10 @@ import type { ContextBuilder, ContextSource } from '../../context/builder.js';
 import { knowledgeItems, type ProjectKnowledgeStore } from '../../context/knowledge.js';
 import { decideSession } from '../../context/profiles.js';
 import { RepositoryContextSource } from '../../context/repository.js';
+import { memoryContextItems } from '../../memory/context.js';
+import { readInstructionStatements } from '../../memory/instructions.js';
+import { detectStaleMemory } from '../../memory/staleness.js';
+import type { ProjectMemoryManager } from '../../memory/store.js';
 import type { AgentRole, ContextItem } from '../../context/types.js';
 import { ValidationRunReportSchema, type ValidationRunReport } from '../../validation/runner.js';
 import type { GitClient } from '../../workspace/git.js';
@@ -32,6 +36,11 @@ export interface FeatureContextDependencies {
   readonly knowledge?: ProjectKnowledgeStore;
   /** Corrector continues the implementation session when possible. */
   readonly continueImplementationSession: boolean;
+  /** Project memory from the repository's `.harness/`, read at the base commit (needs `git`). */
+  readonly memory?: ProjectMemoryManager;
+  readonly maxTaskRecords?: number;
+  /** Memory items per base commit, so one run reads memory once. */
+  readonly memoryCache?: Map<string, Promise<ContextItem[]>>;
 }
 
 /**
@@ -61,6 +70,40 @@ export async function buildFeaturePrompt(
       id: 'source:repository',
       categories: ['repository'],
       load: ({ profile }) => repository.load(profile.repository),
+    });
+  }
+  if (workspace && deps.memory && deps.git) {
+    const manager = deps.memory;
+    const git = deps.git;
+    const key = `${workspace.repositoryRoot}@${workspace.baseCommit}`;
+    const load = async (): Promise<ContextItem[]> => {
+      // At the base commit: edits an agent makes in the worktree never change
+      // what counts as project memory or instructions.
+      const root = workspace.repositoryRoot;
+      const ref = workspace.baseCommit;
+      const loaded = await manager.load(root, { ref });
+      const [stale, instructions] = await Promise.all([
+        detectStaleMemory(git, root, loaded.memory, { head: ref }),
+        readInstructionStatements({ root, ref, git }),
+      ]);
+      return memoryContextItems(loaded, {
+        stale,
+        instructions,
+        ...(deps.maxTaskRecords !== undefined && { maxTasks: deps.maxTaskRecords }),
+      });
+    };
+    sources.push({
+      id: 'source:project-memory',
+      categories: ['project-knowledge'],
+      load: () => {
+        if (!deps.memoryCache) return load();
+        let cached = deps.memoryCache.get(key);
+        if (!cached) {
+          cached = load();
+          deps.memoryCache.set(key, cached);
+        }
+        return cached;
+      },
     });
   }
   if (workspace && deps.knowledge) {

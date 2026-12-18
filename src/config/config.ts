@@ -101,6 +101,17 @@ export const HarnessConfigSchema = z.strictObject({
       knowledgeDirectory: z.string().min(1).optional(),
     })
     .prefault({}),
+  memory: z
+    .strictObject({
+      /** Records of reviewed memory contents. Default: ~/.codexclaude-harness/memory-approvals.json. */
+      approvalsFile: z.string().min(1).optional(),
+      /** Provider for the read-only project inspection. */
+      initAgent: z.string().min(1).default('claude-code'),
+      initModel: z.string().min(1).optional(),
+      /** Completed task summaries offered to agents. */
+      maxTaskRecordsInContext: z.number().int().min(0).max(50).default(5),
+    })
+    .prefault({}),
   featureWorkflow: z
     .strictObject({
       /** Provider id per role. */

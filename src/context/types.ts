@@ -46,7 +46,13 @@ export const CATEGORY_TITLES: Readonly<Record<ContextCategory, string>> = {
   'session-history': 'Earlier in this session',
 };
 
-export const AGENT_ROLES = ['planner', 'implementer', 'reviewer', 'corrector'] as const;
+export const AGENT_ROLES = [
+  'planner',
+  'implementer',
+  'reviewer',
+  'corrector',
+  'inspector',
+] as const;
 export type AgentRole = (typeof AGENT_ROLES)[number];
 
 /**

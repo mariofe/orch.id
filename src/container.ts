@@ -14,6 +14,11 @@ import { InMemoryWorkflowRunStore, type WorkflowRunStore } from './persistence/r
 import type { ContextBuilder } from './context/builder.js';
 import { FileProjectKnowledgeStore, type ProjectKnowledgeStore } from './context/knowledge.js';
 import { contextBuilderFromConfig } from './workflows/feature/run.js';
+import {
+  FileMemoryApprovalStore,
+  ProjectMemoryManager,
+  type MemoryApprovalStore,
+} from './memory/store.js';
 import { FileValidationTrustStore, type ValidationTrustStore } from './validation/authorization.js';
 import { ValidationRunner } from './validation/runner.js';
 import { GitClient } from './workspace/git.js';
@@ -35,6 +40,8 @@ export interface Container {
   readonly validation: ValidationRunner;
   readonly validationTrust: ValidationTrustStore;
   readonly knowledge: ProjectKnowledgeStore;
+  /** Project memory in repositories' `.harness/` (reviewed updates only). */
+  readonly memory: ProjectMemoryManager;
   /** A new ContextBuilder with the configured budgets (one per run keeps session ledgers apart). */
   createContextBuilder(): ContextBuilder;
 }
@@ -49,6 +56,7 @@ export interface ContainerOverrides {
   readonly harnessHome?: string;
   readonly validationTrust?: ValidationTrustStore;
   readonly knowledge?: ProjectKnowledgeStore;
+  readonly memoryApprovals?: MemoryApprovalStore;
   /** Decides workflow approval gates. Default: reject everything. */
   readonly approvals?: ApprovalHandler;
 }
@@ -110,6 +118,14 @@ export function createContainer(
       path.resolve(config.context.knowledgeDirectory ?? path.join(home, 'knowledge')),
     );
   const createContextBuilder = () => contextBuilderFromConfig(config);
+  const memory = new ProjectMemoryManager({
+    git,
+    approvals:
+      overrides.memoryApprovals ??
+      new FileMemoryApprovalStore(
+        path.resolve(config.memory.approvalsFile ?? path.join(home, 'memory-approvals.json')),
+      ),
+  });
 
   const runStore = overrides.runStore ?? new InMemoryWorkflowRunStore();
   const workflows = new WorkflowEngine({
@@ -133,6 +149,7 @@ export function createContainer(
     validation,
     validationTrust,
     knowledge,
+    memory,
     createContextBuilder,
   };
 }

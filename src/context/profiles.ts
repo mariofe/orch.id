@@ -14,7 +14,7 @@ export interface RoleProfile {
 
 const ALWAYS: readonly ContextCategory[] = ['harness-instructions', 'role-instructions'];
 
-export const ROLE_PROFILES: Readonly<Record<AgentRole, RoleProfile>> = {
+const TASK_ROLE_PROFILES: Readonly<Record<Exclude<AgentRole, 'inspector'>, RoleProfile>> = {
   planner: {
     categories: new Set([...ALWAYS, 'project-knowledge', 'task-requirements', 'repository']),
     excludeOrigins: new Set(['agent:implementer', 'agent:corrector', 'agent:reviewer']),
@@ -90,6 +90,36 @@ export const ROLE_PROFILES: Readonly<Record<AgentRole, RoleProfile>> = {
       '- Use "" for file and suggestion, and null for line, when they do not apply.',
     ].join('\n'),
   },
+};
+
+/**
+ * Read-only repository inspection for project memory (`src/memory/init.ts`).
+ * Sees repository state and existing memory, never task material.
+ */
+const INSPECTOR_PROFILE: RoleProfile = {
+  categories: new Set([...ALWAYS, 'project-knowledge', 'repository']),
+  excludeOrigins: new Set([
+    'agent:implementer',
+    'agent:corrector',
+    'agent:reviewer',
+    'agent:planner',
+  ]),
+  repository: ['head', 'tree', 'conventions'],
+  instructions: [
+    'Role: inspector. Inspect the repository in your working directory (read-only) and propose durable project memory: purpose, technology stack, architecture, architectural constraints, coding conventions, known limitations, recurring problems and important architectural decisions.',
+    '- Record only durable, non-obvious facts a new contributor or agent needs. Prefer few precise entries over many vague ones.',
+    '- Every entry cites evidence: repository-relative paths of files you actually read. Entries without evidence are discarded.',
+    '- One short sentence or phrase per entry. Do not copy code, configuration blocks or file contents; describe them.',
+    '- Never record secrets, credentials, tokens, personal data or environment variable values.',
+    '- AGENTS.md, CLAUDE.md and similar instruction files are loaded by coding agents directly. Do not repeat what they say. If you find something that contradicts them, report it under instructionConflicts instead of recording it.',
+    '- Decisions: only choices with visible evidence (ADR documents, design docs, comments or configuration that show a deliberate choice), with the rationale the evidence gives. Do not invent rationales.',
+    '- Use empty lists where you found nothing.',
+  ].join('\n'),
+};
+
+export const ROLE_PROFILES: Readonly<Record<AgentRole, RoleProfile>> = {
+  ...TASK_ROLE_PROFILES,
+  inspector: INSPECTOR_PROFILE,
 };
 
 export type SessionDecision =

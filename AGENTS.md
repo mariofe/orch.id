@@ -17,8 +17,9 @@ Status: **early.** Implemented so far: the provider-independent agent layer
 `providers` and `doctor` commands, the deterministic workflow engine with an
 in-memory run store, Git worktree workspaces for isolating task changes,
 command-based code validation, the feature-development workflow
-(`docs/feature-workflow.md`) and centralized context management (`src/context/`). Not yet
-built: durable persistence, resuming runs and a CLI command to run workflows.
+(`docs/feature-workflow.md`), centralized context management (`src/context/`) and
+persistent project memory (`src/memory/`, `docs/project-memory.md`). Not yet built:
+durable run persistence, resuming runs and CLI commands for workflows and memory.
 
 ## Commands
 
@@ -57,6 +58,11 @@ src/
                     profiles.ts (per-role selection, session policy), repository.ts
                     (on-demand repo state), knowledge.ts (project notes), sanitize.ts
                     (secrets), framing.ts (untrusted-data blocks), tokens.ts (estimates)
+  memory/           Project memory in target repos' .harness/: model.ts (schemas, paths),
+                    markdown.ts (md format), updates.ts (operations, content checks),
+                    store.ts (ProjectMemoryManager, approvals, CAS writes), staleness.ts,
+                    instructions.ts (AGENTS.md/CLAUDE.md), context.ts (context items),
+                    init.ts (read-only init workflow)
   persistence/      run-store.ts: WorkflowRunState, WorkflowRunStore port, InMemoryWorkflowRunStore
   workflows/        workflow.ts (types, END, errors, contract schemas), steps.ts (stepsFor),
                     define.ts (defineWorkflow: static validation)
@@ -460,6 +466,42 @@ and redaction counts, **never content**.
     `conventions`).
   - Large or native material (AGENTS.md/CLAUDE.md, files) is pointed to, not inlined:
     agents run in the worktree and the CLIs load their own instruction files.
+
+### 14. Project memory (`src/memory/`)
+
+Durable project knowledge in the managed repository's `.harness/`: `project.md`,
+`architecture.md`, `conventions.md`, `decisions.json`, `config.json` (owned by
+validation) and `tasks/<id>.json`. User documentation: `docs/project-memory.md`.
+
+- **Only structured, reviewed changes.** Every change is a `MemoryUpdate` (operations
+  in `updates.ts`). `applyOperations` is pure and all-or-nothing.
+  `ProjectMemoryManager.apply` needs an approver returning exactly `true`. Never add a
+  path that writes memory without one, and never rewrite a whole file from agent
+  output.
+- **Compare-and-swap.** Updates carry each touched file's hash (`base`). Applying
+  re-checks it before and after the review, so it never overwrites hand edits.
+  - New files use `wx`; task records are append-only.
+  - Symlinked `.harness`/files are refused.
+  - Nothing is committed, and AGENTS.md/CLAUDE.md are never written.
+- **Review state lives outside the repo** (`MemoryApprovalStore`, sha256 per file).
+  - Unapproved content (hand edits, commits, agents) is rendered as untrusted
+    `repository` data. Approved content is rendered as `user`.
+  - All memory has `authority: 'historical'`.
+- **Read at the base commit** in workflows (`load(root, { ref })`), like
+  `.harness/config.json`, so worktree edits by agents never count.
+- **Content rules** (`contentProblems`): no secrets (including `[REDACTED]` markers),
+  no code, no transcripts, and no sensitive or escaping evidence paths. Agent proposals
+  are redacted on parse, and dropped items are sanitized before review, so secrets stay
+  out of run state too.
+- **Instruction files take precedence.** Memory that duplicates or contradicts
+  AGENTS.md/CLAUDE.md (`compareWithInstructions`, lexical) is dropped at init and
+  omitted from context.
+- **Staleness** is Git-only (`detectStaleMemory`).
+  - Context marks stale items "possibly outdated".
+  - Persisting the marks goes through `proposeInvalidation` and a review.
+- **Init** (`init.ts`) runs four steps: `inspect` (read-only `inspector` role, portable
+  schema, evidence required), then `normalize` (deterministic), then `review`
+  (approval gate), then `apply`. The agent never writes.
 
 ## TypeScript and tooling conventions
 
