@@ -7,6 +7,7 @@ import { CompactionConfigSchema } from '../context/compaction.js';
 import { AGENT_ROLES, CONTEXT_CATEGORIES } from '../context/types.js';
 
 import { ConfigError } from '../core/errors.js';
+import { RoutingConfigSchema } from '../routing/config.js';
 import {
   defaultHarnessHome,
   mergeJson,
@@ -139,6 +140,8 @@ export const HarnessConfigSchema = z.strictObject({
    * see `src/config/settings.ts`.
    */
   workflows: WorkflowsSettingsSchema.default({}),
+  /** Task categories, provider fallbacks, availability, classifier and budgets (docs/routing.md). */
+  routing: RoutingConfigSchema.prefault({}),
   providers: z
     .strictObject({
       'claude-code': ClaudeCodeConfigSchema.prefault({}),

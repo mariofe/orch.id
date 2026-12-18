@@ -95,6 +95,15 @@ export interface WorkflowRunState {
     readonly fromStatus: WorkflowRunStatus;
     readonly stepId: string;
   }[];
+  /** Time spent executing (not paused), summed over all activations. */
+  readonly activeMs?: number;
+  /** The budget the run last executed under. */
+  readonly budget?: {
+    readonly maxAgentAttempts?: number | undefined;
+    readonly maxDurationMs?: number | undefined;
+    readonly maxTokens?: number | undefined;
+    readonly maxCostUsd?: number | undefined;
+  };
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly finishedAt?: string;

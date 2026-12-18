@@ -103,6 +103,8 @@ function hintFor(code: string): string | undefined {
       return 'A step ran out of time. Raise the limit with --timeout (or --validation-timeout).';
     case 'INVALID_OUTPUT':
       return 'The agent kept answering in the wrong format. Try another model or provider.';
+    case 'BUDGET_EXCEEDED':
+      return 'The task used up its budget. Start it again with a larger one (--max-attempts, --max-duration, --max-tokens, --max-cost), within routing.limits.';
     default:
       return undefined;
   }

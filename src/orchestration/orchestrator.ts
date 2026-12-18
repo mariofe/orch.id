@@ -9,6 +9,13 @@ import type { AgentProvider } from '../core/agent/provider.js';
 import type { AgentRegistry } from '../core/agent/registry.js';
 import type { AgentResponse } from '../core/agent/response.js';
 import type { Logger } from '../core/logger.js';
+import {
+  budgetUsage,
+  exceededBudget,
+  RunBudgetSchema,
+  type BudgetUsage,
+  type RunBudget,
+} from './budget.js';
 import type { CancellationRequests } from '../persistence/cancellation.js';
 import type { Lease, LeaseHolder } from '../persistence/record-store.js';
 import {
@@ -107,6 +114,12 @@ export interface WorkflowRunOptions {
   readonly agentOverrides?: Readonly<Record<string, string>>;
   /** Must be true to run workflows containing `write` agent steps. Default false. */
   readonly allowWrite?: boolean;
+  /**
+   * Run-level limits (agent attempts, active time, tokens, cost). Exceeding one
+   * fails the run with `BUDGET_EXCEEDED`; recovery steps are not entered.
+   * Pass it again on `resume`: usage so far counts against it.
+   */
+  readonly budget?: RunBudget;
   /** Approval handler for this run, instead of the engine's. */
   readonly approvals?: ApprovalHandler;
   readonly runId?: string;
@@ -120,7 +133,7 @@ export interface WorkflowRunOptions {
 /** Options for `resume`. Workspace and working directory come from the stored run. */
 export type WorkflowResumeOptions = Pick<
   WorkflowRunOptions,
-  'signal' | 'onEvent' | 'agentOverrides' | 'allowWrite' | 'approvals' | 'onCheckpoint'
+  'signal' | 'onEvent' | 'agentOverrides' | 'allowWrite' | 'approvals' | 'onCheckpoint' | 'budget'
 >;
 
 interface RunResultBase {
@@ -259,10 +272,11 @@ export class WorkflowEngine {
   }
 
   #runDependencies(
-    options: Pick<WorkflowRunOptions, 'approvals' | 'onEvent' | 'onCheckpoint'>,
+    options: Pick<WorkflowRunOptions, 'approvals' | 'onEvent' | 'onCheckpoint' | 'budget'>,
     fingerprint: string,
   ): RunDependencies {
     return {
+      ...(options.budget && { budget: RunBudgetSchema.parse(options.budget) }),
       store: this.store,
       approvals: options.approvals ?? this.options.approvals ?? denyAllApprovals,
       now: this.options.now ?? (() => new Date()),
@@ -546,6 +560,7 @@ interface RunDependencies {
   readonly logger?: Logger;
   readonly onEvent?: WorkflowEventListener;
   readonly workingDirectory?: string;
+  readonly budget?: RunBudget;
   readonly workspace?: {
     readonly workspace: RunWorkspace;
     readonly warnings: readonly string[];
@@ -590,15 +605,25 @@ class WorkflowRun<TInput, TOutput> {
   #resumePoint: ResumePoint | undefined;
   readonly #resumes: NonNullable<WorkflowRunState['resumes']>[number][] = [];
   readonly #steps: ReadonlyMap<string, WorkflowStep<TInput>>;
+  /** Aborted by the caller, or when the active-time budget runs out. */
+  private readonly signal: AbortSignal;
+  readonly #budgetAbort = new AbortController();
+  /** Set when a budget limit ended the run (the abort then means failure, not cancel). */
+  #budgetFailure: StepFailure | undefined;
+  /** Active time accumulated by earlier activations, and when this one began. */
+  #activeBefore = 0;
+  readonly #activatedAt: number;
 
   constructor(
     private readonly workflow: WorkflowDefinition<TInput, TOutput>,
     private readonly input: TInput,
     private readonly runId: string,
     private readonly providers: ReadonlyMap<string, AgentProvider>,
-    private readonly signal: AbortSignal,
+    outerSignal: AbortSignal,
     private readonly deps: RunDependencies,
   ) {
+    this.signal = AbortSignal.any([outerSignal, this.#budgetAbort.signal]);
+    this.#activatedAt = deps.now().getTime();
     this.#createdAt = this.#timestamp();
     this.#updatedAt = this.#createdAt;
     this.#steps = new Map(workflow.steps.map((s) => [s.id, s]));
@@ -622,11 +647,32 @@ class WorkflowRun<TInput, TOutput> {
       this.#attempts.push(...restore.attempts);
       this.#transitions.push(...restore.transitions);
       this.#resumes.push(...(restore.resumes ?? []));
+      this.#activeBefore = restore.activeMs ?? 0;
       if (restore.workspace) this.#workspace = restore.workspace;
     }
   }
 
   async execute(): Promise<WorkflowRunResult<TOutput>> {
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const maxDurationMs = this.deps.budget?.maxDurationMs;
+    if (maxDurationMs !== undefined) {
+      deadline = setTimeout(
+        () => {
+          this.#budgetFailure = exceededBudget({ maxDurationMs }, this.#usage());
+          this.#budgetAbort.abort(new Error('Run budget exhausted'));
+        },
+        Math.max(0, maxDurationMs - this.#activeBefore),
+      );
+      deadline.unref();
+    }
+    try {
+      return await this.#execute();
+    } finally {
+      if (deadline) clearTimeout(deadline);
+    }
+  }
+
+  async #execute(): Promise<WorkflowRunResult<TOutput>> {
     try {
       const point = this.deps.restore ? this.#resumePoint : undefined;
       if (point) {
@@ -703,6 +749,8 @@ class WorkflowRun<TInput, TOutput> {
       const outcome = await this.#executeStep(step, visit, arrivedVia, firstAttempt);
       if (outcome.kind === 'canceled') return this.#finishCanceled();
       if (outcome.kind === 'deferred') return this.#pause(stepId);
+      // A budget limit ends the run; it never routes to a recovery step.
+      if (this.#budgetFailure) return this.#finishFailed({ ...this.#budgetFailure, stepId });
 
       let next: { to: string; reason: TransitionRecord['reason']; label?: string };
       if (outcome.kind === 'succeeded') {
@@ -789,6 +837,13 @@ class WorkflowRun<TInput, TOutput> {
 
     for (let attempt = firstAttempt; ; attempt += 1) {
       if (this.#canceled()) return { kind: 'canceled' };
+      if (step.kind === 'agent' && this.deps.budget) {
+        const exceeded = exceededBudget(this.deps.budget, this.#usage());
+        if (exceeded) {
+          this.#budgetFailure = exceeded;
+          return { kind: 'failed', failure: exceeded };
+        }
+      }
       this.#emit({ type: 'step-started', stepId: step.id, kind: step.kind, visit, attempt });
       const startedAt = this.#timestamp();
 
@@ -1129,6 +1184,12 @@ class WorkflowRun<TInput, TOutput> {
   }
 
   async #finishCanceled(): Promise<WorkflowRunResult<TOutput>> {
+    if (this.#budgetFailure) {
+      return this.#finishFailed({
+        ...this.#budgetFailure,
+        ...(this.#currentStepId !== undefined && { stepId: this.#currentStepId }),
+      });
+    }
     await this.#finish('canceled');
     return { runId: this.runId, status: 'canceled', state: this.#snapshot() };
   }
@@ -1219,6 +1280,14 @@ class WorkflowRun<TInput, TOutput> {
     return this.signal.aborted;
   }
 
+  #activeMs(): number {
+    return this.#activeBefore + Math.max(0, this.deps.now().getTime() - this.#activatedAt);
+  }
+
+  #usage(): BudgetUsage {
+    return budgetUsage(this.#attempts, this.#activeMs());
+  }
+
   #timestamp(): string {
     return this.deps.now().toISOString();
   }
@@ -1261,6 +1330,8 @@ class WorkflowRun<TInput, TOutput> {
       definition: { fingerprint: this.deps.fingerprint },
       ...(this.#resumePoint && { resumePoint: this.#resumePoint }),
       ...(this.#resumes.length > 0 && { resumes: [...this.#resumes] }),
+      activeMs: this.#activeMs(),
+      ...(this.deps.budget && { budget: this.deps.budget }),
       createdAt: this.#createdAt,
       updatedAt: this.#updatedAt,
       ...(this.#finishedAt !== undefined && { finishedAt: this.#finishedAt }),

@@ -45,6 +45,9 @@ import {
 } from './persistence/cancellation.js';
 import { TaskService } from './workflows/tasks.js';
 import { WorkspaceManager } from './workspace/manager.js';
+import { ProviderAvailability } from './routing/availability.js';
+import { CooldownSchema, RateLimitCooldowns, type Cooldown } from './routing/cooldowns.js';
+import { TaskRouter } from './routing/router.js';
 
 /**
  * Composition root. This is the only place that chooses concrete
@@ -73,6 +76,10 @@ export interface Container {
   readonly memory: ProjectMemoryManager;
   /** A new ContextBuilder with the configured budgets (one per run keeps session ledgers apart). */
   createContextBuilder(): ContextBuilder;
+  /** Chooses category, workflow, providers, models and budget for a task. */
+  readonly router: TaskRouter;
+  /** Providers recently rate-limited (shared across processes). */
+  readonly cooldowns: RateLimitCooldowns;
 }
 
 export interface ContainerOverrides {
@@ -92,6 +99,8 @@ export interface ContainerOverrides {
   readonly memoryApprovals?: MemoryApprovalStore;
   /** Decides workflow approval gates. Default: reject everything. */
   readonly approvals?: ApprovalHandler;
+  readonly cooldowns?: RecordStore<Cooldown>;
+  readonly now?: () => Date;
 }
 
 export function createContainer(
@@ -199,7 +208,31 @@ export function createContainer(
     ...(overrides.approvals && { approvals: overrides.approvals }),
   });
 
+  const cooldowns = new RateLimitCooldowns(
+    overrides.cooldowns ??
+      (durable
+        ? new FileRecordStore(path.join(stateDir, 'routing', 'cooldowns'), {
+            schema: CooldownSchema,
+            onIssue,
+          })
+        : new InMemoryRecordStore<Cooldown>()),
+    overrides.now,
+  );
+  const router = new TaskRouter({
+    config,
+    agents,
+    cooldowns,
+    logger,
+    availability: new ProviderAvailability({
+      agents,
+      cooldowns,
+      cacheMs: config.routing.availability.cacheMs,
+      ...(overrides.now && { now: overrides.now }),
+    }),
+  });
+
   const taskService = new TaskService({
+    router,
     engine: workflows,
     workspaces,
     validation,
@@ -214,6 +247,8 @@ export function createContainer(
   });
 
   return {
+    router,
+    cooldowns,
     config,
     home,
     taskService,

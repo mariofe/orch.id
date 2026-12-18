@@ -5,6 +5,7 @@ import type {
   AgentCapabilities,
   AgentProvider,
   AgentRunContext,
+  ProviderHealth,
 } from '../../core/agent/provider.js';
 import type { AgentRequest } from '../../core/agent/request.js';
 import type { AgentResponse, TokenUsage } from '../../core/agent/response.js';
@@ -57,6 +58,10 @@ export interface MockAgentProviderOptions {
   readonly replies?: readonly MockReply[] | MockReplyHandler;
   /** Used when the queue is empty. Without it, an empty queue fails the call. */
   readonly fallbackReply?: MockReply;
+  /** Gives the mock a health check (`checkHealth`) returning this; without it, it has none. */
+  readonly health?:
+    | Partial<Omit<ProviderHealth, 'providerId'>>
+    | (() => Partial<Omit<ProviderHealth, 'providerId'>>);
 }
 
 const ALL_CAPABILITIES: AgentCapabilities = {
@@ -81,6 +86,10 @@ export class MockAgentProvider implements AgentProvider {
   readonly #fallback: MockReply | undefined;
   readonly #calls: MockCall[] = [];
   #sessionCounter = 0;
+  /** Present only when the `health` option is given. */
+  readonly checkHealth?: () => Promise<ProviderHealth>;
+  /** Number of health checks performed. */
+  healthChecks = 0;
 
   constructor(options: MockAgentProviderOptions = {}) {
     this.id = options.id ?? 'mock';
@@ -90,6 +99,22 @@ export class MockAgentProvider implements AgentProvider {
     this.#handler = typeof replies === 'function' ? replies : undefined;
     this.#queue = Array.isArray(replies) ? [...(replies as readonly MockReply[])] : [];
     this.#fallback = options.fallbackReply ?? (replies === undefined ? {} : undefined);
+    const health = options.health;
+    if (health !== undefined) {
+      this.checkHealth = () => {
+        this.healthChecks += 1;
+        const h = typeof health === 'function' ? health() : health;
+        const available = h.available ?? true;
+        return Promise.resolve({
+          providerId: this.id,
+          installed: h.installed ?? true,
+          authenticated: h.authenticated ?? available,
+          available,
+          problems: h.problems ?? (available ? [] : ['mock: unavailable']),
+          ...(h.version !== undefined && { version: h.version }),
+        });
+      };
+    }
   }
 
   get calls(): readonly MockCall[] {

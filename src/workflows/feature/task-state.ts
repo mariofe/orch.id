@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { StoredRoutingSchema } from '../../routing/router.js';
+
 import { isTerminal, type WorkflowRunStatus } from '../../orchestration/state-machine.js';
 import type { RecordStore } from '../../persistence/record-store.js';
 import type { WorkflowRunState } from '../../persistence/run-store.js';
@@ -113,6 +115,8 @@ export const FeatureTaskStateSchema = z.strictObject({
       .strictObject({ taskId: z.string().nullable(), base: z.string().nullable() })
       .nullable()
       .default(null),
+    /** Category, provider chains and budget chosen by routing; a resume reuses them. */
+    routing: StoredRoutingSchema.nullable().default(null),
   }),
   updatedAt: z.string(),
 });

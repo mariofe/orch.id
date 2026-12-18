@@ -21,6 +21,8 @@ import type {
 } from '../orchestration/orchestrator.js';
 import { isTerminal, type WorkflowRunStatus } from '../orchestration/state-machine.js';
 import type { RecordStore } from '../persistence/record-store.js';
+import type { RunBudget } from '../orchestration/budget.js';
+import type { StoredRouting, TaskRouter } from '../routing/router.js';
 import type { LeaseHolder } from '../persistence/record-store.js';
 import type { WorkflowRunState } from '../persistence/run-store.js';
 import {
@@ -41,6 +43,7 @@ import { createArchitectWorkflow } from './architect/workflow.js';
 import type { ArchitectResult } from './architect/schemas.js';
 import {
   prepareFeatureValidation,
+  activateRouting,
   resumeFeatureWorkflow,
   runDevelopmentWorkflow,
   type DevelopmentKind,
@@ -90,6 +93,8 @@ export interface TaskServiceDependencies {
   readonly memory?: ProjectMemoryManager;
   /** A new builder per run keeps session ledgers apart. */
   readonly createContextBuilder: () => ContextBuilder;
+  /** Registers fallback chains and records rate limits. Needed for routed tasks with fallbacks. */
+  readonly router?: TaskRouter;
 }
 
 export interface TaskRunHooks {
@@ -110,6 +115,8 @@ export interface StartTaskOptions extends TaskRunHooks {
   readonly title?: string;
   readonly taskId?: string;
   readonly settings: ResolvedWorkflowSettings;
+  /** `TaskRouter.route(...).stored`: stored with the task; sets its budget and fallbacks. */
+  readonly routing?: StoredRouting;
 }
 
 export interface ReviewTaskOptions extends TaskRunHooks {
@@ -121,6 +128,7 @@ export interface ReviewTaskOptions extends TaskRunHooks {
   /** What to pay attention to. */
   readonly focus?: string;
   readonly settings: ResolvedWorkflowSettings;
+  readonly routing?: StoredRouting;
 }
 
 export type TaskResult =
@@ -207,6 +215,7 @@ export class TaskService {
       models: s.models,
       maxCorrections: s.maxCorrections,
       ...(options.taskId !== undefined && { taskId: options.taskId }),
+      ...(options.routing && { routing: options.routing }),
       workflowOptions: { timeouts: s.timeouts },
       ...this.#hooks(options),
     });
@@ -231,9 +240,10 @@ export class TaskService {
     const baseCommit = await this.#resolve(directory, base);
     const taskId = newTaskId('review');
     const taskOptions: FeatureTaskOptions = {
-      ...this.#baseOptions('review', root, baseCommit, options.settings),
+      ...this.#baseOptions('review', root, baseCommit, options.settings, options.routing),
       reviewTarget: { taskId: options.taskId ?? null, base: options.base ?? null },
     };
+    this.#activate(taskOptions.routing);
     const workflow = this.#reviewWorkflow(taskOptions, root, baseCommit);
     const recorder = new FeatureTaskRecorder(this.deps.tasks, this.deps.archive, taskOptions);
     return this.deps.engine.run(
@@ -251,6 +261,7 @@ export class TaskService {
         runId: taskId,
         workingDirectory: directory,
         onCheckpoint: recorder.checkpoint,
+        ...budgetOf(taskOptions),
         ...this.#hooks(options),
       },
     );
@@ -260,7 +271,14 @@ export class TaskService {
     const { root } = await detectRepository(this.deps.git, options.repository);
     const baseCommit = await this.#resolve(root, options.base ?? 'HEAD');
     const taskId = options.taskId ?? newTaskId('architect');
-    const taskOptions = this.#baseOptions('architect', root, baseCommit, options.settings);
+    const taskOptions = this.#baseOptions(
+      'architect',
+      root,
+      baseCommit,
+      options.settings,
+      options.routing,
+    );
+    this.#activate(taskOptions.routing);
     const recorder = new FeatureTaskRecorder(this.deps.tasks, this.deps.archive, taskOptions);
     return this.deps.engine.run(
       this.#architectWorkflow(taskOptions),
@@ -273,6 +291,7 @@ export class TaskService {
         runId: taskId,
         workingDirectory: root,
         onCheckpoint: recorder.checkpoint,
+        ...budgetOf(taskOptions),
         ...this.#hooks(options),
       },
     );
@@ -440,8 +459,10 @@ export class TaskService {
     const o = task.options;
     const recorder = new FeatureTaskRecorder(this.deps.tasks, this.deps.archive, o);
     await recorder.restore(task.taskId);
+    this.#activate(o.routing);
     const resumeOptions = {
       onCheckpoint: recorder.checkpoint,
+      ...budgetOf(o),
       ...this.#hooks(hooks),
     };
     switch (o.workflow) {
@@ -610,7 +631,12 @@ export class TaskService {
       contextBuilder: this.deps.createContextBuilder(),
       ...(this.deps.knowledge && { knowledge: this.deps.knowledge }),
       ...(this.deps.memory && { memory: this.deps.memory }),
+      ...(this.deps.router && { router: this.deps.router }),
     };
+  }
+
+  #activate(routing: StoredRouting | null): void {
+    activateRouting(this.deps.router ? { router: this.deps.router } : {}, routing);
   }
 
   #baseOptions(
@@ -618,8 +644,10 @@ export class TaskService {
     repository: string,
     base: string,
     settings: ResolvedWorkflowSettings,
+    routing: StoredRouting | undefined,
   ): FeatureTaskOptions {
     return {
+      routing: routing ?? null,
       workflow,
       repository,
       base,
@@ -680,10 +708,26 @@ export class TaskService {
   }
 
   #hooks(hooks: TaskRunHooks) {
+    const router = this.deps.router;
+    const listener = hooks.onEvent;
+    const onEvent: WorkflowEventListener | undefined = router
+      ? (event) => {
+          // Rate limits on providers used directly start a cooldown routing respects.
+          if (
+            event.type === 'agent-event' &&
+            event.event.type === 'completed' &&
+            event.event.response.status === 'failed' &&
+            event.event.response.error.code === 'RATE_LIMITED'
+          ) {
+            void router.noteRateLimit(event.event.providerId, event.event.response.error.message);
+          }
+          listener?.(event);
+        }
+      : listener;
     return {
       ...(hooks.approve && { approve: hooks.approve, approvals: hooks.approve }),
       ...(hooks.signal && { signal: hooks.signal }),
-      ...(hooks.onEvent && { onEvent: hooks.onEvent }),
+      ...(onEvent && { onEvent }),
     };
   }
 
@@ -728,4 +772,8 @@ function firstLine(text: string): string {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function budgetOf(options: FeatureTaskOptions): { budget?: RunBudget } {
+  return options.routing ? { budget: options.routing.budget } : {};
 }

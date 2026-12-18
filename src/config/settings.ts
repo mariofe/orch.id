@@ -122,7 +122,18 @@ const DEFAULT_MAX_CORRECTIONS: Readonly<Record<WorkflowKind, number>> = {
   architect: 0,
 };
 
-export type SettingsLayerName = 'default' | 'config' | 'project' | 'execution';
+/**
+ * `category`: the global config's profile for the routed task category
+ * (`routing.categories`). A project's category profile counts as `project`.
+ */
+export const SETTINGS_LAYER_NAMES = [
+  'default',
+  'config',
+  'category',
+  'project',
+  'execution',
+] as const;
+export type SettingsLayerName = (typeof SETTINGS_LAYER_NAMES)[number];
 
 export interface SettingsLayer {
   readonly name: Exclude<SettingsLayerName, 'default'>;
@@ -143,7 +154,7 @@ export const ResolvedWorkflowSettingsSchema = z.strictObject({
     failFast: z.boolean().nullable(),
   }),
   /** Which layer each setting came from, e.g. `agents.implementer: project`. */
-  origins: z.record(z.string(), z.enum(['default', 'config', 'project', 'execution'])),
+  origins: z.record(z.string(), z.enum(SETTINGS_LAYER_NAMES)),
 });
 export type ResolvedWorkflowSettings = z.output<typeof ResolvedWorkflowSettingsSchema>;
 

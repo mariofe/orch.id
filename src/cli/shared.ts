@@ -3,12 +3,9 @@ import type { Command } from 'commander';
 import {
   formatDuration,
   parseDuration,
-  resolveWorkflowSettings,
   ROLES_OF,
-  SettingsError,
   WORKFLOW_ROLES,
   WorkflowSettingsSchema,
-  type ResolvedWorkflowSettings,
   type WorkflowKind,
   type WorkflowsSettings,
 } from '../config/settings.js';
@@ -17,8 +14,6 @@ import { HarnessError } from '../core/errors.js';
 import type { ApprovalHandler, ApprovalRequest } from '../orchestration/approvals.js';
 import type { WorkflowEvent, WorkflowEventListener } from '../orchestration/events.js';
 import type { ValidationApprover } from '../validation/authorization.js';
-import { loadProjectConfig } from '../validation/project-config.js';
-import { detectRepository } from '../workspace/repository.js';
 
 export interface CliIO {
   /** Command output (stdout). */
@@ -84,8 +79,8 @@ export interface ExecutionFlags {
   readonly verbose?: boolean;
 }
 
-export function addAgentOptions(command: Command, kind: WorkflowKind): Command {
-  const roles = ROLES_OF[kind].join(', ');
+export function addAgentOptions(command: Command, kind: WorkflowKind | 'any'): Command {
+  const roles = kind === 'any' ? "the routed workflow's roles" : ROLES_OF[kind].join(', ');
   command
     .option('-r, --repo <dir>', 'repository to work on (default: current directory)')
     .option('-p, --provider <id>', `provider for every role (${roles})`)
@@ -101,8 +96,8 @@ export function addAgentOptions(command: Command, kind: WorkflowKind): Command {
   return command;
 }
 
-export function addValidationOptions(command: Command, kind: WorkflowKind): Command {
-  if (kind === 'quick') {
+export function addValidationOptions(command: Command, kind: WorkflowKind | 'any'): Command {
+  if (kind === 'quick' || kind === 'any') {
     command.option(
       '--validate',
       'run the configured validation commands (off by default for quick)',
@@ -167,40 +162,6 @@ export function executionSettings(kind: WorkflowKind, flags: ExecutionFlags): Wo
   return { [kind]: parsed.data };
 }
 
-/**
- * Global config < project `.harness/config.json` (working tree) < flags.
- * Returns the repository root as well.
- */
-export async function resolveSettings(
-  container: Container,
-  kind: WorkflowKind,
-  directory: string,
-  flags: ExecutionFlags,
-): Promise<{ root: string; settings: ResolvedWorkflowSettings; projectFile?: string }> {
-  const { root } = await detectRepository(container.git, directory);
-  const project = await loadProjectConfig({ directory: root });
-  const execution = executionSettings(kind, flags);
-  try {
-    const settings = resolveWorkflowSettings(kind, [
-      { name: 'config', settings: container.config.workflows },
-      { name: 'project', settings: project?.config.workflows },
-      { name: 'execution', settings: execution },
-    ]);
-    for (const role of ROLES_OF[kind]) {
-      const provider = settings.agents[role];
-      if (provider !== undefined && !container.agents.has(provider)) {
-        throw usage(
-          `Unknown provider "${provider}" for ${role} (from ${settings.origins[`agents.${role}`] ?? '?'} settings). Available: ${container.agents.ids().join(', ')}`,
-        );
-      }
-    }
-    return { root, settings, ...(project && { projectFile: project.source }) };
-  } catch (error) {
-    if (error instanceof SettingsError) throw usage(error.message);
-    throw error;
-  }
-}
-
 function splitAssignment(entry: string, flag: string): [string, string | undefined] {
   const index = entry.indexOf('=');
   if (index === -1) return [entry, undefined];
@@ -222,7 +183,7 @@ function checkRole(kind: WorkflowKind, role: string, flag: string): string {
   return role;
 }
 
-function duration(text: string, flag: string): number {
+export function duration(text: string, flag: string): number {
   try {
     return parseDuration(text);
   } catch (error) {
@@ -232,17 +193,6 @@ function duration(text: string, flag: string): number {
 
 export function usage(message: string): HarnessError {
   return new HarnessError('INVALID_OPTION', message);
-}
-
-/** Describes which provider/model each role uses, and where that came from. */
-export function describeSettings(settings: ResolvedWorkflowSettings): string[] {
-  return ROLES_OF[settings.kind].map((role) => {
-    const agent = settings.agents[role] ?? '?';
-    const model = settings.models[role];
-    const timeout = settings.timeouts[role];
-    const origin = settings.origins[`agents.${role}`] ?? 'default';
-    return `${role.padEnd(12)}${agent}${model === undefined ? '' : ` (${model})`}${timeout === undefined ? '' : `, ${formatDuration(timeout)}`}${origin === 'default' ? '' : `  [${origin}]`}`;
-  });
 }
 
 /**
@@ -331,6 +281,10 @@ export function progressReporter(
       case 'agent-event':
         if (options.verbose === true && event.event.type === 'tool-call') {
           io.err(`    · ${event.event.toolName}\n`);
+        }
+        // Fallback switches and other warnings are always shown.
+        if (event.event.type === 'diagnostic' && event.event.level === 'warn') {
+          io.err(`  ! ${event.event.message}\n`);
         }
         return;
       case 'approval-requested':

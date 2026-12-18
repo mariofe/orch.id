@@ -108,7 +108,8 @@ keeps a `FeatureTaskState` per task, updated at every checkpoint:
 - compactions
 - final status, head commit and error
 - the options needed to rebuild the same workflow (agents, models, cleanup, the
-  validation plan fingerprint)
+  validation plan fingerprint) and the routing decision (`options.routing`: category
+  and its source, fallback chains per role, fallback codes, budget)
 
 Verbose material goes to the archive and is referenced by id: implementation and
 correction reports, diffs, command output excerpts and full reviews. Conversations
@@ -125,6 +126,12 @@ const result = await resumeFeatureWorkflow(deps, {
 
 A different validation plan is refused (`VALIDATION_NOT_AUTHORIZED`), because
 resuming must not change what validates the work.
+
+Resuming also re-registers the stored fallback chains (their ids are derived from
+their members, so the workflow fingerprint matches) and enforces the stored budget.
+The run state records `budget` and `activeMs`, the active time used so far, so a
+duration budget covers every activation of the task, not just the current one. Time
+spent paused for approval or between processes doesn't count.
 
 `TaskService` (`container.taskService`, used by the CLI) records every workflow this
 way. Records are keyed by task id: the workspace task id for `quick`/`fix`/`feature`,

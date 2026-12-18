@@ -8,8 +8,9 @@ software-development workflows across repositories.
 > **Status:** early, but usable from the command line: five workflows (`quick`, `fix`,
 > `feature`, `review`, `architect`), isolated Git worktrees per task, command-based
 > validation, independent review, reviewed project memory, and durable task state with
-> resume and cancel. See [docs/feature-workflow.md](docs/feature-workflow.md) and
-> [docs/task-state.md](docs/task-state.md).
+> resume and cancel, and explainable routing of tasks to workflows, providers and
+> models with fallbacks and budgets. See [docs/feature-workflow.md](docs/feature-workflow.md),
+> [docs/task-state.md](docs/task-state.md) and [docs/routing.md](docs/routing.md).
 
 ## Requirements
 
@@ -37,22 +38,26 @@ it with Git yourself.
 
 ## Commands
 
-| Command                    | What it does                                                                     | Writes code?     |
-| -------------------------- | -------------------------------------------------------------------------------- | ---------------- |
-| `harness init`             | Proposes `.harness/config.json` and project memory; writes only what you approve | `.harness/` only |
-| `harness quick "task"`     | One agent makes a small change and commits it on a task branch                   | worktree         |
-| `harness fix "task"`       | Implement → validate → bounded corrections until validation passes               | worktree         |
-| `harness feature "task"`   | Plan → implement → validate → independent review → corrections → your approval   | worktree         |
-| `harness review [focus]`   | Independent, read-only review of existing changes                                | no               |
-| `harness architect "task"` | Proposal → independent critique → revision, as Markdown                          | no               |
-| `harness status [task]`    | Active and completed tasks, or one task in detail                                | no               |
-| `harness resume <task>`    | Continues an interrupted or paused task from its last checkpoint                 |                  |
-| `harness cancel <task>`    | Stops a running or paused task; keeps its worktree                               | no               |
-| `harness diff <task>`      | A task's changes against its base commit                                         | no               |
-| `harness doctor`           | Provider CLIs, project config, validation trust, role assignments                | no               |
+| Command                    | What it does                                                                       | Writes code?     |
+| -------------------------- | ---------------------------------------------------------------------------------- | ---------------- |
+| `harness init`             | Proposes `.harness/config.json` and project memory; writes only what you approve   | `.harness/` only |
+| `harness run "task"`       | Picks the workflow from the request (see [routing](docs/routing.md)), then runs it | depends          |
+| `harness route "task"`     | Dry run: which category, workflow, providers, models and budget, and why           | no               |
+| `harness quick "task"`     | One agent makes a small change and commits it on a task branch                     | worktree         |
+| `harness fix "task"`       | Implement → validate → bounded corrections until validation passes                 | worktree         |
+| `harness feature "task"`   | Plan → implement → validate → independent review → corrections → your approval     | worktree         |
+| `harness review [focus]`   | Independent, read-only review of existing changes                                  | no               |
+| `harness architect "task"` | Proposal → independent critique → revision, as Markdown                            | no               |
+| `harness status [task]`    | Active and completed tasks, or one task in detail                                  | no               |
+| `harness resume <task>`    | Continues an interrupted or paused task from its last checkpoint                   |                  |
+| `harness cancel <task>`    | Stops a running or paused task; keeps its worktree                                 | no               |
+| `harness diff <task>`      | A task's changes against its base commit                                           | no               |
+| `harness doctor`           | Provider CLIs, rate-limit cooldowns, project config, validation trust, roles       | no               |
 
 Task ids can be shortened to any unique prefix. Every command has `--help` with
-examples; most have `--json` for scripting.
+examples; most have `--json` for scripting. Every task command also takes
+`--dry-run` (show the routing decision, run nothing), budget flags (`--max-attempts`,
+`--max-duration`, `--max-tokens`, `--max-cost`), `--no-fallback` and `--no-check`.
 
 ### Examples
 
@@ -77,6 +82,11 @@ harness review --task csv-export-20261218-1012
 
 # Architecture proposal with two critique/revision rounds, saved as Markdown.
 harness architect "Split billing into its own service" --max-revisions 2 -o billing.md
+
+# Let the harness pick the workflow, or just see what it would pick.
+harness route "Users see a blank page after logging out"
+harness run "Users see a blank page after logging out" --max-attempts 8 --max-duration 45m
+harness run "Look over the auth changes on this branch" --read-only --base main
 
 # Inspect, then merge yourself.
 harness status
@@ -111,19 +121,23 @@ git merge harness/csv-export-20261218-1012-ab12cd
   process to stop, waits (`--wait 30s`), and marks paused or orphaned tasks canceled.
 
 Exit codes: `0` success, `1` failure (including validation that never passed, a
-rejected approval, or `review --fail-on-findings` with findings), `2` usage error,
+rejected approval, an exhausted budget, no available provider, or
+`review --fail-on-findings` with findings), `2` usage error,
 `3` paused for approval, `130` canceled.
 
 ## Configuration
 
-Settings come from four layers. Later layers win, field by field:
+Settings come from these layers. Later layers win, field by field:
 
 1. **Built-in defaults.** Planner, reviewer and architect use `claude-code`;
    implementer, corrector and critic use `codex`. `fix` and `feature` get 3
    correction rounds, `quick` gets 0, and `architect` gets 1 revision.
 2. **Global** `~/.codexclaude-harness/config.json` (or `$HARNESS_HOME/config.json`),
    then a file passed with `--config <path>`. These may set anything below.
-3. **Project** `.harness/config.json` in the repository, `workflows` block only.
+3. **Project** `.harness/config.json` in the repository: the `workflows` block, and
+   a restricted `routing` block (keyword rules, per-category settings, fallbacks,
+   lower budgets). Between global and project, global
+   `routing.categories.<category>` settings apply to the routed category.
 4. **This run's flags**: `--provider`, `--agent role=id`, `--model [role=]name`,
    `--timeout`, `--max-corrections`, `--max-revisions`, `--validate`, `--only`,
    `--fail-fast`, `--validation-timeout`.
@@ -180,6 +194,32 @@ run prints its settings, marking those that come from the project or from flags.
 The harness no longer reads a `harness.config.json` from the current directory on
 its own. A repository you are working in shouldn't configure the tool that runs
 agents on it. Pass such a file with `--config` if you want it.
+
+### Routing, fallbacks and budgets
+
+`routing` in the global config decides which workflow a request gets and adds
+per-category settings, fallback providers and budgets. The defaults assume no
+provider is better than another; a classifier agent is off unless you enable it.
+
+```json
+{
+  "routing": {
+    "categories": {
+      "simple-change": { "agents": { "implementer": "claude-code" } },
+      "complex-feature": { "budget": { "maxDurationMs": 7200000 } }
+    },
+    "fallbacks": { "default": ["claude-code", "codex"] },
+    "budget": { "maxAgentAttempts": 30 },
+    "limits": { "maxCostUsd": 20 }
+  }
+}
+```
+
+A rate-limited (or signed-out, or unavailable) provider is skipped for a cooldown and
+the role falls back to the next listed provider. Timeouts and other failures never
+switch providers. Budgets stop a task as failed before it exceeds them; a repository
+can only lower them, and `routing.limits` caps even your flags. Everything is in
+[docs/routing.md](docs/routing.md).
 
 Permissions, session handling, structured output, error codes and known limitations
 of each CLI are covered in [docs/providers.md](./docs/providers.md).

@@ -6,6 +6,7 @@ import { z } from 'zod';
 
 import { WorkflowsSettingsSchema } from '../config/settings.js';
 import { HarnessError } from '../core/errors.js';
+import { ProjectRoutingSchema } from '../routing/config.js';
 import type { GitClient } from '../workspace/git.js';
 import { ValidationCommandListSchema, type ValidationCommand } from './commands.js';
 
@@ -25,6 +26,8 @@ export const ProjectConfigSchema = z.strictObject({
    * executables, permissions or paths.
    */
   workflows: WorkflowsSettingsSchema.optional(),
+  /** Keyword rules, per-category preferences and a budget that can only lower the global one. */
+  routing: ProjectRoutingSchema.optional(),
   validation: z
     .strictObject({
       commands: ValidationCommandListSchema.default([]),

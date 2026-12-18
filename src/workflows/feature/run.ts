@@ -4,6 +4,7 @@ import type { RecordStore } from '../../persistence/record-store.js';
 import type { ProjectKnowledgeStore } from '../../context/knowledge.js';
 import type { ProjectMemoryManager } from '../../memory/store.js';
 import { HeuristicTokenCounter } from '../../context/tokens.js';
+import type { StoredRouting, TaskRouter } from '../../routing/router.js';
 import type { HarnessConfig } from '../../config/config.js';
 import { HarnessError } from '../../core/errors.js';
 import type { ApprovalHandler } from '../../orchestration/approvals.js';
@@ -43,7 +44,11 @@ import {
 export class FeatureWorkflowError extends HarnessError {
   readonly details: Record<string, unknown>;
   constructor(
-    code: 'NO_VALIDATION_CONFIGURED' | 'VALIDATION_NOT_AUTHORIZED' | 'TASK_NOT_FOUND',
+    code:
+      | 'NO_VALIDATION_CONFIGURED'
+      | 'VALIDATION_NOT_AUTHORIZED'
+      | 'TASK_NOT_FOUND'
+      | 'CONFIGURATION_ERROR',
     message: string,
     details: Record<string, unknown> = {},
   ) {
@@ -115,6 +120,8 @@ export interface FeatureRunDependencies {
   /** Persistent task state; with `archive`, enables `resumeFeatureWorkflow`. */
   readonly tasks?: RecordStore<FeatureTaskState>;
   readonly archive?: RecordStore<ArchivedOutput>;
+  /** Registers the fallback chains of routed tasks (start and resume). */
+  readonly router?: Pick<TaskRouter, 'activate'>;
 }
 
 export type DevelopmentKind = 'feature' | 'fix' | 'quick';
@@ -144,6 +151,12 @@ export interface DevelopmentRunOptions {
   readonly cleanup?: WorkspaceCleanupPolicy;
   readonly signal?: AbortSignal;
   readonly onEvent?: WorkflowEventListener;
+  /**
+   * From `TaskRouter.route(...).stored`: stored with the task, its budget
+   * applies to the run, and its fallback chains are registered (needs
+   * `deps.router` when there are any).
+   */
+  readonly routing?: StoredRouting;
   readonly workflowOptions?: Pick<
     FeatureWorkflowOptions,
     'timeouts' | 'maxDiffChars' | 'commitAuthor' | 'continueImplementationSession'
@@ -207,7 +220,9 @@ export async function runDevelopmentWorkflow(
     validationFingerprint: options.validationPlan?.fingerprint ?? null,
     validationSelection: options.validationSelection ?? null,
     reviewTarget: null,
+    routing: options.routing ?? null,
   };
+  activateRouting(deps, taskOptions.routing);
   const workflow = buildWorkflow(deps, taskOptions, options);
   const recorder =
     deps.tasks && deps.archive && new FeatureTaskRecorder(deps.tasks, deps.archive, taskOptions);
@@ -219,6 +234,7 @@ export async function runDevelopmentWorkflow(
     },
     {
       allowWrite: true,
+      ...(options.routing && { budget: options.routing.budget }),
       workspace: {
         repository: options.repository,
         base: options.base,
@@ -287,6 +303,7 @@ export async function resumeFeatureWorkflow(
       { expected, actual },
     );
   }
+  activateRouting(deps, task.options.routing);
   const workflow = buildWorkflow(deps, task.options, {
     ...(options.validationPlan && { validationPlan: options.validationPlan }),
     ...(options.workflowOptions && { workflowOptions: options.workflowOptions }),
@@ -295,6 +312,7 @@ export async function resumeFeatureWorkflow(
   await recorder.restore(task.taskId);
   return deps.engine.resume(workflow, task.runId, {
     allowWrite: true,
+    ...(task.options.routing && { budget: task.options.routing.budget }),
     onCheckpoint: recorder.checkpoint,
     ...(options.approve && { approvals: options.approve }),
     ...(options.signal && { signal: options.signal }),
@@ -375,4 +393,21 @@ function definedOnly(
     if (id !== undefined) result[role] = id;
   }
   return result;
+}
+
+/** Registers a routed task's fallback chains before its workflow is built. */
+export function activateRouting(
+  deps: Pick<FeatureRunDependencies, 'router'>,
+  routing: StoredRouting | null,
+): void {
+  if (!routing) return;
+  const needsChains = Object.values(routing.chains).some((chain) => chain.length > 1);
+  if (!needsChains) return;
+  if (!deps.router) {
+    throw new FeatureWorkflowError(
+      'CONFIGURATION_ERROR',
+      'This task uses provider fallback chains; pass a router in the run dependencies',
+    );
+  }
+  deps.router.activate(routing);
 }

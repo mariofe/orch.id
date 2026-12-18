@@ -43,6 +43,8 @@ export type WorkflowErrorCode =
   | 'INVALID_TRANSITION'
   /** The workflow or a step exceeded its execution budget (loop guard). */
   | 'STEP_LIMIT_EXCEEDED'
+  /** The run used up its budget (agent attempts, active time, tokens or cost). Never retried. */
+  | 'BUDGET_EXCEEDED'
   /** The final result did not match the workflow's output schema. */
   | 'INVALID_WORKFLOW_OUTPUT'
   /** `resume`: no stored run with that id. */

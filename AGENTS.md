@@ -21,7 +21,9 @@ management (`src/context/`), persistent project memory (`src/memory/`,
 `docs/project-memory.md`), and durable run checkpoints, resumable tasks and context
 compaction (`src/persistence/`, `docs/task-state.md`), and the CLI workflows
 (`init`, `quick`, `fix`, `feature`, `review`, `architect`, `status`, `resume`,
-`cancel`, `diff`, `doctor`) with layered settings. Not yet built: a SQLite store.
+`cancel`, `diff`, `doctor`) with layered settings, and routing of tasks to workflows,
+providers and models with fallbacks and run budgets (`src/routing/`,
+`docs/routing.md`, `run` and `route` commands). Not yet built: a SQLite store.
 
 ## Commands
 
@@ -82,7 +84,14 @@ src/
     tasks.ts        TaskService: the library API behind the CLI (start, review, architect,
                     init, resume, cancel, list, find, diff, project checks)
   orchestration/    orchestrator.ts (WorkflowEngine), state-machine.ts (run lifecycle),
-                    events.ts, approvals.ts (ApprovalHandler, denyAllApprovals)
+                    events.ts, approvals.ts (ApprovalHandler, denyAllApprovals),
+                    budget.ts (RunBudget, usage, BUDGET_EXCEEDED failures)
+  routing/          categories.ts (task categories → workflows, role needs), config.ts
+                    (routing config schemas, project subset), rules.ts (deterministic
+                    classification), classifier.ts (optional validated LLM classifier),
+                    availability.ts (candidate checks), cooldowns.ts (rate-limit
+                    cooldowns), fallback-provider.ts (FallbackAgentProvider), router.ts
+                    (TaskRouter, RoutingDecision, StoredRouting), explain.ts (text output)
   workspace/        git.ts (GitClient, forbidden subcommands), repository.ts (detect, status),
                     changes.ts (changed files, diff, line counts), manager.ts
                     (WorkspaceManager), lifecycle.ts (port used by the engine)
@@ -92,15 +101,17 @@ src/
                     workflow.ts (runValidationCommands, feedback helpers)
   cli/              program.ts (registers commands), main.ts (entry: SIGINT, TTY prompts, exit
                     codes), shared.ts (CliIO, option helpers, settings layering, approvals,
-                    progress), format.ts (human output), commands/ (run.ts: quick, fix,
-                    feature, review, architect; manage.ts: init, status, resume, cancel,
-                    diff; doctor.ts; providers.ts)
+                    progress), routing.ts (routing flags, routeTask, dry-run output),
+                    format.ts (human output), commands/ (run.ts: quick, fix, feature,
+                    review, architect, run, route; manage.ts: init, status, resume,
+                    cancel, diff; doctor.ts; providers.ts)
   container.ts      Composition root: the only place concrete classes are chosen
   index.ts          Public library exports
 test/               Vitest tests, mirroring src/
   helpers/          FakeProcessRunner (scripted subprocesses) + fixture loader
   fixtures/         Real-shaped CLI output (JSONL) for adapter tests
 docs/providers.md   Provider setup, permissions, limitations: READ before touching adapters
+docs/routing.md     Categories, rules, classifier, fallbacks, budgets (user documentation)
 docs/spikes/        Superseded pre-project prototypes; not compiled, safe to delete
 ```
 
@@ -232,9 +243,11 @@ cli ──► container ──► orchestration ──► workflows, context, pe
 - **Workflow settings** (`src/config/settings.ts`) are the only thing a project may
   set, in `.harness/config.json` → `workflows`. That covers providers per role
   (ids only), models (`ModelNameSchema`: can never look like a flag), timeouts,
-  `maxCorrections` ≤ 10, `maxRevisions` ≤ 5, and the validation selection.
-  `resolveWorkflowSettings(kind, layers)` layers defaults < config < project <
-  execution (flags). Within a layer, `defaults` < `<kind>`. It records the origin of
+  `maxCorrections` ≤ 10, `maxRevisions` ≤ 5, and the validation selection. A project
+  may also set a restricted `routing` block (`ProjectRoutingSchema`: keyword rules,
+  per-category workflow settings, fallback provider ids, budgets that can only lower).
+  `resolveWorkflowSettings(kind, layers)` layers defaults < config < category (global
+  `routing.categories`) < project < execution (flags). Within a layer, `defaults` < `<kind>`. It records the origin of
   every value and refuses `validation.run: false` for `fix` and `feature`. Never add
   a project-settable key that names an executable, a permission, a path or a tool
   list.
@@ -244,8 +257,9 @@ cli ──► container ──► orchestration ──► workflows, context, pe
 
 ### 6a. CLI workflows (`src/cli/`, `src/workflows/tasks.ts`)
 
-- Command handlers parse flags, call `resolveSettings` (shared.ts), and call one
-  `TaskService` method. Workflow logic belongs in `TaskService` or the workflows,
+- Command handlers parse flags, route with `routeTask` (cli/routing.ts), and call one
+  `TaskService` method with `decision.settings` and `decision.stored`. `--dry-run`
+  stops after routing. Workflow logic belongs in `TaskService` or the workflows,
   never in `commands/`.
 - **Approvals at the terminal only.** `terminalApproval` asks when stdin and stderr
   are TTYs. Otherwise `feature` defers (the run pauses, exit 3) and `init` rejects.
@@ -593,6 +607,48 @@ User documentation: `docs/task-state.md`.
   - A prompt may only _drop_ a session (`freshSession`) or pick another step's session
     within the step's declared `sessionFrom` lineage on the same provider. Prompts
     can never change mode or provider.
+
+### 16. Routing (`src/routing/`, `src/orchestration/budget.ts`)
+
+User documentation: `docs/routing.md`. `TaskRouter.route` returns a `RoutingDecision`
+that explains itself (sources, scores, origins, candidate checks, problems);
+`explainRoute` renders it. Keep these invariants:
+
+- **Deterministic by default.** Category comes from an explicit flag, the command,
+  keyword/pattern rules, or the default. Rules and their weights are data; never route
+  on anything an agent wrote, except through the classifier below.
+- **The classifier only picks a category.** It is off by default, runs read-only in a
+  fresh session, gets the request as redacted untrusted data, and its answer is
+  schema-validated. Out-of-set or low-confidence answers are rejected (the
+  deterministic choice stands). It never selects providers, models, modes, workflows
+  outside the allowed set, or budgets. Its category's config budget is capped at what
+  the rules' choice would get, and its measured usage is deducted. Don't add fields
+  to `ClassifierAnswerSchema` that influence anything else.
+- **No provider is assumed better.** Built-in rules and defaults name no provider for
+  a category. Provider preferences are configuration only.
+- **Fallback only where no work was done.** `FALLBACK_SAFE_CODES` (`RATE_LIMITED`,
+  `PROVIDER_UNAVAILABLE`, `AUTHENTICATION_FAILED`, `MODEL_UNAVAILABLE`) are the only
+  codes that may switch providers mid-run; the schema refuses others. Never add
+  `TIMEOUT` or `PROVIDER_FAILURE`: a write step may already have edited files.
+  Sessions stay with their owner (`provider:session` ids); a chain never moves a
+  session. A chain's capabilities are the intersection of its members, so
+  `executeAgent` still fails closed.
+- **Candidates are checked, not trusted.** Registration, capability (write,
+  structured output, model allow-list), cooldown, then health. A run with no usable
+  candidate for a role does not start (`ROUTING_FAILED`). An explicit per-run provider
+  disables fallbacks.
+- **Chain ids are deterministic** (`fallback-<hash>` of members and codes), and the
+  chains are stored in task state (`StoredRouting`) and re-registered by
+  `activateRouting` on resume, so the workflow fingerprint matches.
+- **Repositories can only narrow.** `ProjectRoutingSchema` has no regex rules, no
+  workflow remapping, no classifier, no limits, and project budgets only lower
+  configured values. Budget layering: config < category < project (lower only) <
+  flags, all capped by `routing.limits`.
+- **Budgets are enforced by the engine**, not by prompts: `RunBudget` is checked
+  before every agent attempt; `maxDurationMs` is an active-time deadline that
+  accumulates across resumes (`WorkflowRunState.activeMs`). A budget failure is
+  `BUDGET_EXCEEDED`, not retryable, and never routed to `onFailure`. Tokens and cost
+  count only reported usage; one attempt can overshoot.
 
 ## TypeScript and tooling conventions
 
