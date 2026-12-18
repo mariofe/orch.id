@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
+import { devNull } from 'node:os';
 import path from 'node:path';
 
 import { z } from 'zod';
@@ -172,7 +173,7 @@ export class WorkspaceManager implements WorkspaceLifecycle {
       );
     }
 
-    const baseCommit = await this.#resolveBase(repository.root, options.base);
+    const baseCommit = await this.resolveBase(repository.root, options.base);
     const taskId = options.taskId ?? this.#generateTaskId(options.description);
     if (!TASK_ID_PATTERN.test(taskId)) {
       throw new WorkspaceError(
@@ -197,9 +198,21 @@ export class WorkspaceManager implements WorkspaceLifecycle {
 
     const warnings = describeSourceState(repository, baseCommit);
     await mkdir(this.root, { recursive: true });
-    await this.#git.run(['worktree', 'add', '-b', branch, worktreePath, baseCommit], {
-      cwd: repository.root,
-    });
+    await this.#git.run(
+      [
+        '-c',
+        `core.hooksPath=${devNull}`,
+        'worktree',
+        'add',
+        '-b',
+        branch,
+        worktreePath,
+        baseCommit,
+      ],
+      {
+        cwd: repository.root,
+      },
+    );
 
     const timestamp = this.#now().toISOString();
     const workspace: WorkspaceRecord = {
@@ -292,6 +305,8 @@ export class WorkspaceManager implements WorkspaceLifecycle {
     await this.#git.run(
       [
         ...identity,
+        '-c',
+        `core.hooksPath=${devNull}`,
         '-c',
         'commit.gpgsign=false',
         'commit',
@@ -514,7 +529,8 @@ export class WorkspaceManager implements WorkspaceLifecycle {
     return { merged: true, commit, workspace: updated };
   }
 
-  async #resolveBase(root: string, base: string): Promise<string> {
+  /** Resolves a commit-ish once so all worktrees can use the same immutable base. */
+  async resolveBase(root: string, base: string): Promise<string> {
     if (base.trim().length === 0 || base.startsWith('-')) {
       throw new WorkspaceError('INVALID_BASE', `Invalid base "${base}"`);
     }

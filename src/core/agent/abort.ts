@@ -76,3 +76,34 @@ export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
     signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
+
+type Abortable<T> =
+  | { readonly kind: 'value'; readonly value: T }
+  | { readonly kind: 'error'; readonly error: unknown }
+  | { readonly kind: 'aborted' };
+
+/** Runs developer code, giving up (not waiting) as soon as `signal` aborts. */
+export async function runAbortable<T>(
+  fn: () => T | Promise<T>,
+  signal: AbortSignal,
+): Promise<Abortable<T>> {
+  if (signal.aborted) return { kind: 'aborted' };
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<Abortable<T>>((resolve) => {
+    onAbort = () => {
+      resolve({ kind: 'aborted' });
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  const work = Promise.resolve()
+    .then(fn)
+    .then(
+      (value): Abortable<T> => ({ kind: 'value', value }),
+      (error: unknown): Abortable<T> => ({ kind: 'error', error }),
+    );
+  try {
+    return await Promise.race([work, aborted]);
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
+}

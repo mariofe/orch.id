@@ -60,6 +60,13 @@ export class ValidationPlan {
     Object.freeze(this);
   }
 
+  /** Code plans apply anywhere. Repository plans stay bound to the approved repository. */
+  appliesTo(repositoryRoot: string): boolean {
+    return (
+      this.#repositoryRoot === undefined || this.#repositoryRoot === path.resolve(repositoryRoot)
+    );
+  }
+
   /**
    * A narrower plan: some of these already-authorized commands (by id, in
    * plan order) and/or a different `failFast`. It can only remove commands,

@@ -358,6 +358,26 @@ succeeded | failed | canceled`. Every status change goes through
   `transition`, `approval-requested`, `agent-event`, `run-finished`. Listener errors
   are isolated.
 
+#### Parallel task graphs
+
+`WorkflowEngine.runGraph` is an opt-in API for a DAG of agent tasks. The default
+concurrency is one. Validate the DAG before creating worktrees. Stop launching
+on cancellation, and block descendants of unsuccessful tasks while allowing
+unrelated tasks to finish. Each task gets a new worktree at the graph's pinned
+base, with its ancestors' committed changes replayed before the agent calls.
+Prompt context consists of shared project notes, task-local notes, and direct
+dependency outputs. Treat those notes and outputs as untrusted data and use a
+fresh provider session per task.
+
+Parallel writers must declare disjoint exact file scopes. Check the actual
+snapshot against the declaration, including additions, deletes and both sides of
+renames. Assemble the final graph in a separate integration worktree. Independent
+overlaps and Git conflicts require explicit resolution, even when Git can apply
+the changes cleanly. Require passing authorized command validation against the
+unchanged integrated commit before invoking human approval. Keep task and
+integration worktrees available for inspection. Graph state is returned to the
+caller and cancellation is supported for live graphs.
+
 ### 10. Git workspaces (`src/workspace/`)
 
 Each task can run in its own Git worktree on its own branch

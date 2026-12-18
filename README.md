@@ -309,6 +309,62 @@ const result = await workflows.run(
 See AGENTS.md §9 for the engine's rules: state machine, retries, bounds, approvals
 and cancellation.
 
+### Parallel task graphs
+
+Use `workflows.runGraph(tasks, options)` when a job has independent pieces. Each
+task names its prerequisites and gets a separate worktree from the same pinned
+base commit. A task sees its prerequisite changes and direct prerequisite
+outputs. Shared project notes go in `sharedContext`, and private task notes go
+in that task's `context`.
+
+```ts
+const result = await workflows.runGraph(
+  [
+    { id: 'inspect', prompt: 'Identify the conventions used under docs/.' },
+    {
+      id: 'setup-guide',
+      dependsOn: ['inspect'],
+      agent: 'codex',
+      mode: 'write',
+      writes: ['docs/setup.md'],
+      prompt: 'Write a short setup guide in docs/setup.md.',
+    },
+    {
+      id: 'contributing-guide',
+      dependsOn: ['inspect'],
+      agent: 'codex',
+      mode: 'write',
+      writes: ['docs/contributing.md'],
+      prompt: 'Document how to contribute in docs/contributing.md.',
+    },
+  ],
+  {
+    repository: process.cwd(),
+    base: 'HEAD',
+    concurrency: 2,
+    allowWrite: true,
+    validationPlan, // An authorized, nonempty ValidationPlan.
+    approvals: askUser, // An ApprovalHandler supplied by the caller.
+  },
+);
+```
+
+The default concurrency is one. Read-only tasks can run in parallel. Concurrent
+writers need disjoint, exact repository-relative `writes` lists. A writer
+without a list runs without another writer. A task fails if its commit changes files outside its declared list. Failed tasks block their descendants while independent tasks
+can finish. Pass an `AbortSignal` or cancel the live graph with
+`workflows.cancel(runId)` if you supplied a run ID.
+
+When implementation tasks succeed, the engine combines their commits in a
+separate integration worktree. Overlapping modifications by independent tasks
+and Git conflicts need an explicit `resolveConflict` callback. The callback
+works in that worktree, stages unmerged paths, and returns `true` to proceed.
+An unresolved conflict keeps the worktree for inspection. Integrated changes
+must pass command validation before the approval handler sees the exact commit.
+A successful result leaves that commit on a local integration branch for you
+to inspect and merge. Graph runs use the TypeScript API and report their state
+in the result. Existing workflow checkpoints still apply to regular workflows.
+
 ### Isolated Git workspaces
 
 Pass `workspace` instead of `workingDirectory` to run a task in its own Git worktree

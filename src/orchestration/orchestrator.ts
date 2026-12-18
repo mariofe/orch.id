@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 
-import { linkAbort, sleep } from '../core/agent/abort.js';
+import { linkAbort, runAbortable, sleep } from '../core/agent/abort.js';
 import { AgentExecutionError } from '../core/agent/errors.js';
 import { executeAgent } from '../core/agent/execute.js';
 import type { AgentProvider } from '../core/agent/provider.js';
@@ -51,6 +51,14 @@ import type {
 } from '../workspace/lifecycle.js';
 import { denyAllApprovals, type ApprovalHandler } from './approvals.js';
 import type { WorkflowEventListener, WorkflowEventPayload } from './events.js';
+import { runTaskGraph, type GraphRunDependencies } from './graph-run.js';
+import {
+  type GraphTask,
+  type TaskGraphOptions,
+  type TaskGraphResult,
+  TaskGraphError,
+  prepareTaskGraph,
+} from './task-graph.js';
 import { assertRunTransition, isTerminal, type WorkflowRunStatus } from './state-machine.js';
 
 export interface WorkflowEngineOptions {
@@ -66,6 +74,8 @@ export interface WorkflowEngineOptions {
   readonly logger?: Logger;
   /** Needed for runs with the `workspace` option. */
   readonly workspaces?: WorkspaceLifecycle;
+  /** Git workspaces and command validation for opt-in task graph runs. */
+  readonly taskGraph?: Pick<GraphRunDependencies, 'workspaces' | 'git' | 'validation'>;
   /** Lets other processes cancel runs this engine executes (`requestCancel`). */
   readonly cancellations?: CancellationRequests;
   /** How often active runs check for cancellation requests. Default 1000 ms. */
@@ -203,6 +213,34 @@ export class WorkflowEngine {
         }),
       });
       return run.execute();
+    });
+  }
+
+  /** Executes a DAG of independent agent tasks. The default concurrency is one. */
+  async runGraph(tasks: readonly GraphTask[], options: TaskGraphOptions): Promise<TaskGraphResult> {
+    const dependencies = this.options.taskGraph;
+    if (!dependencies) {
+      throw new TaskGraphError(
+        'CONFIGURATION_ERROR',
+        'The engine has no task graph workspace services',
+      );
+    }
+    const graph = prepareTaskGraph(tasks, options.concurrency ?? 1);
+    const runId = options.runId ?? (this.options.generateRunId ?? randomUUID)();
+    return this.#activate(runId, options, async (signal) => {
+      if (await this.store.get(runId)) {
+        throw new TaskGraphError('CONFIGURATION_ERROR', `Workflow run "${runId}" already exists`);
+      }
+      return runTaskGraph(
+        graph,
+        { ...options, runId, signal },
+        {
+          ...dependencies,
+          agents: this.agents,
+          defaultAgent: this.options.defaultAgent,
+          approvals: options.approvals ?? this.options.approvals ?? denyAllApprovals,
+        },
+      );
     });
   }
 
@@ -1336,37 +1374,6 @@ class WorkflowRun<TInput, TOutput> {
       updatedAt: this.#updatedAt,
       ...(this.#finishedAt !== undefined && { finishedAt: this.#finishedAt }),
     };
-  }
-}
-
-type Abortable<T> =
-  | { readonly kind: 'value'; readonly value: T }
-  | { readonly kind: 'error'; readonly error: unknown }
-  | { readonly kind: 'aborted' };
-
-/** Runs developer code, giving up (not waiting) as soon as `signal` aborts. */
-async function runAbortable<T>(
-  fn: () => T | Promise<T>,
-  signal: AbortSignal,
-): Promise<Abortable<T>> {
-  if (signal.aborted) return { kind: 'aborted' };
-  let onAbort: (() => void) | undefined;
-  const aborted = new Promise<Abortable<T>>((resolve) => {
-    onAbort = () => {
-      resolve({ kind: 'aborted' });
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
-  const work = Promise.resolve()
-    .then(fn)
-    .then(
-      (value): Abortable<T> => ({ kind: 'value', value }),
-      (error: unknown): Abortable<T> => ({ kind: 'error', error }),
-    );
-  try {
-    return await Promise.race([work, aborted]);
-  } finally {
-    if (onAbort) signal.removeEventListener('abort', onAbort);
   }
 }
 

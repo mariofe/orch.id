@@ -15,6 +15,15 @@ export {
 export * from './orchestration/approvals.js';
 export type * from './orchestration/events.js';
 export * from './orchestration/orchestrator.js';
+export { TaskGraphError } from './orchestration/task-graph.js';
+export type {
+  GraphConflict,
+  GraphFailure,
+  GraphTask,
+  GraphTaskResult,
+  TaskGraphOptions,
+  TaskGraphResult,
+} from './orchestration/task-graph.js';
 export * from './orchestration/state-machine.js';
 export * from './persistence/run-store.js';
 export * from './persistence/record-store.js';

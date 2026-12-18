@@ -205,6 +205,7 @@ export function createContainer(
     defaultAgent: config.defaultProvider,
     logger,
     workspaces,
+    taskGraph: { workspaces, git, validation },
     ...(overrides.approvals && { approvals: overrides.approvals }),
   });
 
