@@ -73,6 +73,29 @@ export const HarnessConfigSchema = z.strictObject({
       maxOutputChars: z.number().int().min(500).max(100_000).default(6000),
     })
     .prefault({}),
+  featureWorkflow: z
+    .strictObject({
+      /** Provider id per role. */
+      agents: z
+        .strictObject({
+          planner: z.string().min(1).default('claude-code'),
+          implementer: z.string().min(1).default('codex'),
+          reviewer: z.string().min(1).default('claude-code'),
+          corrector: z.string().min(1).default('codex'),
+        })
+        .prefault({}),
+      /** Model per role (provider default when unset). */
+      models: z
+        .strictObject({
+          planner: z.string().min(1).optional(),
+          implementer: z.string().min(1).optional(),
+          reviewer: z.string().min(1).optional(),
+          corrector: z.string().min(1).optional(),
+        })
+        .prefault({}),
+      maxCorrections: z.number().int().min(0).max(10).default(3),
+    })
+    .prefault({}),
   providers: z
     .strictObject({
       'claude-code': ClaudeCodeConfigSchema.prefault({}),

@@ -1,0 +1,460 @@
+import type { ValidationPlan } from '../../validation/authorization.js';
+import {
+  ValidationRunReportSchema,
+  type ValidationRunner,
+  type ValidationRunReport,
+} from '../../validation/runner.js';
+import type { ChangeSet } from '../../workspace/changes.js';
+import type { RunWorkspace } from '../../workspace/lifecycle.js';
+import { defineWorkflow } from '../define.js';
+import { stepsFor } from '../steps.js';
+import { END, StepError, WorkflowError, type WorkflowContext } from '../workflow.js';
+import {
+  correctorPrompt,
+  formatReviewFeedback,
+  formatValidationForCorrection,
+  implementerPrompt,
+  plannerPrompt,
+  reviewerPrompt,
+} from './prompts.js';
+import {
+  BLOCKING_SEVERITIES,
+  ChangeSnapshotSchema,
+  CorrectionRequestSchema,
+  FeatureInputSchema,
+  FeatureResultSchema,
+  ImplementationPlanSchema,
+  ReviewDecisionSchema,
+  ReviewSchema,
+  type ChangeSnapshot,
+  type FeatureInput,
+  type ImplementationPlan,
+  type Review,
+  type ReviewDecision,
+} from './schemas.js';
+
+export const FEATURE_WORKFLOW_ID = 'feature-development';
+
+export type FeatureRole = 'planner' | 'implementer' | 'reviewer' | 'corrector';
+
+/** Default provider per role. Every role is configurable. */
+export const DEFAULT_FEATURE_AGENTS: Readonly<Record<FeatureRole, string>> = Object.freeze({
+  planner: 'claude-code',
+  implementer: 'codex',
+  reviewer: 'claude-code',
+  corrector: 'codex',
+});
+
+export const DEFAULT_MAX_CORRECTIONS = 3;
+export const MAX_CORRECTIONS_LIMIT = 10;
+
+/** What the workflow needs from workspace management (`WorkspaceManager` fits). */
+export interface FeatureWorkspacePort {
+  changes(taskId: string): Promise<ChangeSet>;
+  diff(taskId: string): Promise<string>;
+  commit(
+    taskId: string,
+    message: string,
+    options?: { author?: { name: string; email: string } },
+  ): Promise<string | undefined>;
+}
+
+export interface FeatureWorkflowOptions {
+  readonly workspaces: FeatureWorkspacePort;
+  readonly validation: { readonly runner: ValidationRunner; readonly plan: ValidationPlan };
+  readonly agents?: Partial<Record<FeatureRole, string>>;
+  readonly models?: Partial<Record<FeatureRole, string>>;
+  /** Correction rounds after the first implementation. Default 3, max 10. */
+  readonly maxCorrections?: number;
+  /**
+   * Let the corrector continue the implementer's session when both roles use
+   * the same provider. Default true. The reviewer never continues any session.
+   */
+  readonly continueImplementationSession?: boolean;
+  /** Per-step timeouts. */
+  readonly timeouts?: Partial<Record<FeatureRole | 'validation', number>>;
+  /** Diff characters given to the reviewer. Default 60 000. */
+  readonly maxDiffChars?: number;
+  /** Identity of the harness's per-round commits on the task branch. */
+  readonly commitAuthor?: { readonly name: string; readonly email: string };
+}
+
+const DEFAULT_TIMEOUTS: Readonly<Record<FeatureRole | 'validation', number>> = {
+  planner: 15 * 60_000,
+  implementer: 45 * 60_000,
+  reviewer: 15 * 60_000,
+  corrector: 30 * 60_000,
+  validation: 60 * 60_000,
+};
+
+const DEFAULT_AUTHOR = { name: 'codexclaude-harness', email: 'harness@localhost' };
+
+/**
+ * Plan → implement → validate → review, with up to `maxCorrections`
+ * correction rounds, then human approval.
+ *
+ * Every transition is a rule over validated output. The run succeeds only if
+ * the latest validation passed, the latest review approved the exact commit
+ * that is on the branch, and a human approved.
+ */
+export function createFeatureWorkflow(options: FeatureWorkflowOptions) {
+  const maxCorrections = options.maxCorrections ?? DEFAULT_MAX_CORRECTIONS;
+  if (
+    !Number.isInteger(maxCorrections) ||
+    maxCorrections < 0 ||
+    maxCorrections > MAX_CORRECTIONS_LIMIT
+  ) {
+    throw new WorkflowError(
+      'INVALID_DEFINITION',
+      `maxCorrections must be an integer from 0 to ${String(MAX_CORRECTIONS_LIMIT)}`,
+    );
+  }
+  if (options.validation.plan.commands.length === 0) {
+    throw new WorkflowError(
+      'INVALID_DEFINITION',
+      'The feature workflow needs at least one validation command',
+    );
+  }
+  const agents = { ...DEFAULT_FEATURE_AGENTS, ...options.agents };
+  const timeouts = { ...DEFAULT_TIMEOUTS, ...options.timeouts };
+  const model = (role: FeatureRole) => {
+    const value = options.models?.[role];
+    return value === undefined ? {} : { model: value };
+  };
+  const continueSession =
+    (options.continueImplementationSession ?? true) && agents.corrector === agents.implementer;
+  const maxDiffChars = options.maxDiffChars ?? 60_000;
+  const author = options.commitAuthor ?? DEFAULT_AUTHOR;
+  const { runner, plan: validationPlan } = options.validation;
+  const { workspaces } = options;
+  const rounds = maxCorrections + 1;
+
+  const step = stepsFor(FeatureInputSchema);
+
+  const plan = step.agent({
+    id: 'plan',
+    description: 'Planner analyses the repository and requirements',
+    agent: agents.planner,
+    ...model('planner'),
+    mode: 'read-only',
+    output: ImplementationPlanSchema,
+    retry: { maxAttempts: 2 },
+    timeoutMs: timeouts.planner,
+    prompt: (ctx) => plannerPrompt(ctx.input.requirements),
+    next: 'implement',
+  });
+
+  const implement = step.agent({
+    id: 'implement',
+    description: 'Implementation agent changes the isolated workspace',
+    agent: agents.implementer,
+    ...model('implementer'),
+    mode: 'write',
+    // Only rate limits are retried: a write step may have partly applied changes.
+    retry: { maxAttempts: 2, delayMs: 30_000, retryOn: (f) => f.code === 'RATE_LIMITED' },
+    timeoutMs: timeouts.implementer,
+    prompt: (ctx) => implementerPrompt(ctx.input.requirements, ctx.require(plan)),
+    next: 'validate',
+  });
+
+  const validate = step.tool({
+    id: 'validate',
+    description: 'Deterministic validation commands (exit codes only)',
+    output: ValidationRunReportSchema,
+    maxVisits: rounds,
+    timeoutMs: timeouts.validation,
+    run: (ctx) =>
+      runner.run(validationPlan, {
+        cwd: requireWorkspace(ctx).path,
+        signal: ctx.signal,
+        label: ctx.runId,
+      }),
+    next: [
+      { to: 'snapshot', label: 'checks passed', when: (report) => report.passed },
+      { to: 'prepare-correction', label: 'checks failed', when: (report) => !report.passed },
+    ],
+  });
+
+  const snapshot = step.tool({
+    id: 'snapshot',
+    description: 'Commit the round on the task branch and collect the diff',
+    output: ChangeSnapshotSchema,
+    maxVisits: rounds,
+    run: async (ctx): Promise<ChangeSnapshot> => {
+      const workspace = requireWorkspace(ctx);
+      const round = ctx.visits('snapshot');
+      await workspaces.commit(
+        workspace.taskId,
+        `${ctx.input.title ?? 'harness task'} (round ${String(round)})`,
+        { author },
+      );
+      const changes = await workspaces.changes(workspace.taskId);
+      const diff = await workspaces.diff(workspace.taskId);
+      return {
+        round,
+        commit: changes.headCommit,
+        baseCommit: workspace.baseCommit,
+        files: changes.files.map((f) => ({
+          path: f.path,
+          status: f.status,
+          additions: f.additions,
+          deletions: f.deletions,
+        })),
+        summary: {
+          filesChanged: changes.summary.filesChanged,
+          additions: changes.summary.additions,
+          deletions: changes.summary.deletions,
+          commitsAhead: changes.summary.commitsAhead,
+        },
+        diff: diff.length > maxDiffChars ? diff.slice(0, maxDiffChars) : diff,
+        diffTruncated: diff.length > maxDiffChars,
+      };
+    },
+    next: 'review',
+  });
+
+  const review = step.agent({
+    id: 'review',
+    description: 'Independent reviewer, fresh session, read-only',
+    agent: agents.reviewer,
+    ...model('reviewer'),
+    mode: 'read-only',
+    output: ReviewSchema,
+    // Contradictory or malformed reviews are INVALID_OUTPUT and asked again.
+    retry: { maxAttempts: 2 },
+    // One re-review per round if the review skipped acceptance criteria.
+    maxVisits: rounds * 2,
+    timeoutMs: timeouts.reviewer,
+    // No sessionFrom: always a fresh session. The prompt is built only from
+    // the requirements, the plan, Git's diff and the validation report.
+    prompt: (ctx) =>
+      reviewerPrompt({
+        requirements: ctx.input.requirements,
+        plan: ctx.require(plan),
+        changes: ctx.require(snapshot),
+        validation: ctx.require(validate),
+      }),
+    next: 'review-decision',
+  });
+
+  const reviewDecision = step.tool({
+    id: 'review-decision',
+    description: 'Deterministic interpretation of the review',
+    output: ReviewDecisionSchema,
+    maxVisits: rounds * 2,
+    run: (ctx) => decideReview(ctx.require(plan), ctx.require(review), ctx.require(validate)),
+    next: [
+      { to: 'final-check', label: 'approved', when: (d) => d.outcome === 'approved' },
+      { to: 'review', label: 'review incomplete', when: (d) => d.outcome === 'review-invalid' },
+      {
+        to: 'prepare-correction',
+        label: 'changes requested',
+        when: (d) => d.outcome === 'changes-requested',
+      },
+    ],
+  });
+
+  const finalCheck = step.validation({
+    id: 'final-check',
+    description: 'Re-check invariants before asking a human',
+    validate: async (ctx) => {
+      const issues: string[] = [];
+      const report = ctx.require(validate);
+      if (!report.passed) issues.push('The latest required validation did not pass');
+      if (ctx.require(reviewDecision).outcome !== 'approved')
+        issues.push('The latest review did not approve');
+      const reviewed = ctx.require(snapshot);
+      const current = await workspaces.changes(requireWorkspace(ctx).taskId);
+      if (current.headCommit !== reviewed.commit) {
+        issues.push(
+          `The branch moved after review (${reviewed.commit.slice(0, 12)} → ${current.headCommit.slice(0, 12)})`,
+        );
+      }
+      if (current.summary.uncommitted) issues.push('Uncommitted changes appeared after the review');
+      if (current.summary.commitsAhead === 0) issues.push('The implementation produced no changes');
+      return { passed: issues.length === 0, issues };
+    },
+    next: 'final-approval',
+  });
+
+  const finalApproval = step.approval({
+    id: 'final-approval',
+    description: 'A human approves the final changes',
+    request: (ctx) => approvalRequest(ctx),
+    next: END,
+  });
+
+  const prepareCorrection = step.tool({
+    id: 'prepare-correction',
+    description: 'Collect findings for the next correction, within the budget',
+    output: CorrectionRequestSchema,
+    maxVisits: rounds,
+    run: (ctx) => {
+      const report = ctx.require(validate);
+      // Review only runs after passing validation, so a failed latest
+      // validation is always the newer finding.
+      let source: 'validation' | 'review';
+      let feedback: string;
+      if (!report.passed) {
+        source = 'validation';
+        feedback = formatValidationForCorrection(report);
+      } else {
+        const decision = ctx.require(reviewDecision);
+        if (decision.outcome !== 'changes-requested') {
+          throw new StepError(
+            `Inconsistent state: correction requested after "${decision.outcome}"`,
+            {
+              code: 'STEP_ERROR',
+            },
+          );
+        }
+        source = 'review';
+        feedback = formatReviewFeedback(ctx.require(review));
+      }
+      const used = ctx.visits('correct');
+      if (used >= maxCorrections) {
+        throw new StepError(
+          `${source === 'validation' ? 'Required validation failed' : 'The review requested changes'} and all ${String(maxCorrections)} correction attempts are used`,
+          { code: 'STEP_LIMIT_EXCEEDED', details: { source, feedback } },
+        );
+      }
+      return { attempt: used + 1, maxAttempts: maxCorrections, source, feedback };
+    },
+    next: 'correct',
+  });
+
+  const correct = step.agent({
+    id: 'correct',
+    description: 'Correction agent addresses validation or review findings',
+    agent: agents.corrector,
+    ...model('corrector'),
+    mode: 'write',
+    maxVisits: Math.max(1, maxCorrections),
+    retry: { maxAttempts: 2, delayMs: 30_000, retryOn: (f) => f.code === 'RATE_LIMITED' },
+    timeoutMs: timeouts.corrector,
+    ...(continueSession && { sessionFrom: 'implement' }),
+    prompt: (ctx) =>
+      correctorPrompt(ctx.input.requirements, ctx.require(plan), ctx.require(prepareCorrection)),
+    next: 'validate',
+  });
+
+  return defineWorkflow({
+    id: FEATURE_WORKFLOW_ID,
+    description: 'Plan, implement, validate, review and correct a feature in an isolated workspace',
+    input: FeatureInputSchema,
+    output: FeatureResultSchema,
+    steps: [
+      plan,
+      implement,
+      validate,
+      snapshot,
+      review,
+      reviewDecision,
+      finalCheck,
+      finalApproval,
+      prepareCorrection,
+      correct,
+    ],
+    // plan, implement, final-check, final-approval + per round at most:
+    // validate, snapshot, 2× review, 2× decision, prepare, correct.
+    maxStepExecutions: 4 + rounds * 8,
+    result: (ctx) => {
+      const workspace = requireWorkspace(ctx);
+      const { diff: _diff, diffTruncated: _truncated, ...changes } = ctx.require(snapshot);
+      return {
+        taskId: workspace.taskId,
+        branch: workspace.branch,
+        baseCommit: workspace.baseCommit,
+        headCommit: changes.commit,
+        plan: ctx.require(plan),
+        review: ctx.require(review),
+        validation: ctx.require(validate),
+        changes,
+        corrections: ctx.visits('correct'),
+        approval: ctx.require(finalApproval),
+      };
+    },
+  });
+}
+
+export type FeatureWorkflow = ReturnType<typeof createFeatureWorkflow>;
+
+/** Deterministic: checks the review covers the plan and agrees with validation. */
+export function decideReview(
+  plan: ImplementationPlan,
+  review: Review,
+  validation: ValidationRunReport,
+): ReviewDecision {
+  const expected = plan.acceptanceCriteria.map((c) => c.id);
+  const assessed = review.criteria.map((c) => c.id);
+  const problems = [
+    ...expected
+      .filter((id) => !assessed.includes(id))
+      .map((id) => `criterion ${id} was not assessed`),
+    ...assessed.filter((id) => !expected.includes(id)).map((id) => `unknown criterion ${id}`),
+  ];
+  const blockingFindings = review.findings.filter((f) =>
+    BLOCKING_SEVERITIES.has(f.severity),
+  ).length;
+  const unmetCriteria = review.criteria.filter((c) => c.status !== 'met').map((c) => c.id);
+  if (problems.length > 0) {
+    return { outcome: 'review-invalid', problems, blockingFindings, unmetCriteria };
+  }
+  if (!validation.passed) {
+    // Unreachable through the workflow (review follows passing validation); never approve.
+    return {
+      outcome: 'changes-requested',
+      problems: ['validation did not pass'],
+      blockingFindings,
+      unmetCriteria,
+    };
+  }
+  return {
+    outcome: review.verdict === 'approve' ? 'approved' : 'changes-requested',
+    problems,
+    blockingFindings,
+    unmetCriteria,
+  };
+}
+
+function requireWorkspace(ctx: WorkflowContext<FeatureInput>): RunWorkspace {
+  if (!ctx.workspace) {
+    throw new StepError('The feature workflow must run in an isolated workspace', {
+      code: 'CONFIGURATION_ERROR',
+    });
+  }
+  return ctx.workspace;
+}
+
+function approvalRequest(ctx: WorkflowContext<FeatureInput>) {
+  const workspace = requireWorkspace(ctx);
+  const snapshot = ctx.output({ id: 'snapshot', outputSchema: ChangeSnapshotSchema });
+  const review = ctx.output({ id: 'review', outputSchema: ReviewSchema });
+  const report = ctx.output({ id: 'validate', outputSchema: ValidationRunReportSchema });
+  const corrections = ctx.visits('correct');
+  const checks = report?.results.map((r) => `${r.id}: ${r.status}`).join(', ') ?? 'none';
+  return {
+    title: `Approve changes on ${workspace.branch}?`,
+    summary: [
+      `Requirements: ${ctx.input.title ?? ctx.input.requirements.slice(0, 200)}`,
+      `Changes: ${String(snapshot?.summary.filesChanged ?? 0)} files, +${String(snapshot?.summary.additions ?? 0)}/-${String(snapshot?.summary.deletions ?? 0)} at ${snapshot?.commit.slice(0, 12) ?? '?'} (base ${workspace.baseCommit.slice(0, 12)})`,
+      `Validation: passed (${checks})`,
+      `Review: ${review?.verdict ?? '?'}: ${review?.summary ?? ''}`,
+      `Corrections used: ${String(corrections)}`,
+      `Worktree: ${workspace.path}`,
+    ].join('\n'),
+    details: {
+      taskId: workspace.taskId,
+      branch: workspace.branch,
+      worktree: workspace.path,
+      baseCommit: workspace.baseCommit,
+      commit: snapshot?.commit ?? null,
+      files: snapshot?.files ?? [],
+      validation:
+        report?.results.map((r) => ({ id: r.id, status: r.status, durationMs: r.durationMs })) ??
+        [],
+      review: review ?? null,
+      corrections,
+    },
+  };
+}

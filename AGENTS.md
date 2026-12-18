@@ -15,8 +15,9 @@ directly.
 Status: **early.** Implemented so far: the provider-independent agent layer
 (`src/core/agent/`), the Claude Code and Codex CLI adapters, a mock provider, and the
 `providers` and `doctor` commands, the deterministic workflow engine with an
-in-memory run store, Git worktree workspaces for isolating task changes, and
-command-based code validation. Not yet built: durable persistence, resuming runs, a CLI command
+in-memory run store, Git worktree workspaces for isolating task changes,
+command-based code validation, and the feature-development workflow
+(`docs/feature-workflow.md`). Not yet built: durable persistence, resuming runs, a CLI command
 to run workflows, and the context port (still provisional).
 
 ## Commands
@@ -55,6 +56,8 @@ src/
   persistence/      run-store.ts: WorkflowRunState, WorkflowRunStore port, InMemoryWorkflowRunStore
   workflows/        workflow.ts (types, END, errors, contract schemas), steps.ts (stepsFor),
                     define.ts (defineWorkflow: static validation)
+    feature/        Feature-development workflow: schemas.ts (plan, review, decision),
+                    prompts.ts, workflow.ts (createFeatureWorkflow), run.ts
   orchestration/    orchestrator.ts (WorkflowEngine), state-machine.ts (run lifecycle),
                     events.ts, approvals.ts (ApprovalHandler, denyAllApprovals)
   workspace/        git.ts (GitClient, forbidden subcommands), repository.ts (detect, status),
@@ -362,6 +365,36 @@ LLM whether code is correct**, and never derive a verdict from output text: exit
     step output and in `failure.details`, so a recovery step reads
     `validationReportOf(ctx.failure?.failure)`. `formatValidationFeedback(report)`
     turns that into a prompt.
+
+### 12. Feature-development workflow (`src/workflows/feature/`)
+
+This is a concrete workflow built only from the engine, the providers, workspaces and
+validation. User documentation is in `docs/feature-workflow.md`. Keep these
+invariants:
+
+- **Success needs passing validation.** Review happens only after `validate` passes.
+  `final-check` re-verifies it, together with "the branch is exactly the reviewed
+  commit" and "nothing uncommitted", and `FeatureResultSchema` refuses a failed
+  report or approval.
+- **The reviewer is independent.**
+  - It never gets `sessionFrom` and always runs read-only.
+  - `reviewerPrompt` takes only requirements, plan, `ChangeSnapshot` (from Git) and
+    the validation report. Never pass `implement`/`correct` outputs to it. A test
+    checks for a self-assessment marker.
+- **Contradictions** are schema errors in `ReviewSchema` (agent retried).
+  Acceptance-criteria coverage is checked deterministically in `decideReview`.
+- **Bounds.**
+  - `prepare-correction` throws `STEP_LIMIT_EXCEEDED` once `visits('correct')`
+    reaches `maxCorrections`; validation and review failures share that budget.
+  - Every step has `maxVisits`, and `maxStepExecutions` = 4 + 8 × rounds.
+- **Findings source.** Review only follows passing validation, so a failed _latest_
+  validation report is always the newest finding. Keep that ordering if you add
+  steps.
+- **Agent schemas stay portable**: all properties required (use nullable), no
+  `pattern`/`minLength`/`maxLength`. Put string limits in refinements. A test checks
+  the generated JSON Schema.
+- **Write steps retry only on `RATE_LIMITED`**, because a partial edit followed by a
+  retry could compound.
 
 ## TypeScript and tooling conventions
 

@@ -89,6 +89,8 @@ export interface WorkflowRunOptions {
   readonly agentOverrides?: Readonly<Record<string, string>>;
   /** Must be true to run workflows containing `write` agent steps. Default false. */
   readonly allowWrite?: boolean;
+  /** Approval handler for this run, instead of the engine's. */
+  readonly approvals?: ApprovalHandler;
   readonly runId?: string;
 }
 
@@ -155,7 +157,7 @@ export class WorkflowEngine {
       const workingDirectory = workspace?.workspace.path ?? options.workingDirectory;
       const run = new WorkflowRun(workflow, parsed.data, runId, providers, controller.signal, {
         store: this.options.store ?? (this.#defaultStore ??= new InMemoryWorkflowRunStore()),
-        approvals: this.options.approvals ?? denyAllApprovals,
+        approvals: options.approvals ?? this.options.approvals ?? denyAllApprovals,
         now: this.options.now ?? (() => new Date()),
         ...(this.options.logger && { logger: this.options.logger }),
         ...(options.onEvent && { onEvent: options.onEvent }),
@@ -600,6 +602,8 @@ class WorkflowRun<TInput, TOutput> {
           workingDirectory,
           mode: step.mode,
           signal: context.signal,
+          // The step timeout governs; without this the provider default would cut it short.
+          ...(step.timeoutMs !== undefined && { timeoutMs: step.timeoutMs }),
           ...(step.model !== undefined && { model: step.model }),
           ...(session?.providerId === provider.id && { sessionId: session.sessionId }),
           ...(step.structured && { outputSchema: step.outputSchema }),

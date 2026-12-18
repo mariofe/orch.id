@@ -287,7 +287,21 @@ export class WorkspaceManager implements WorkspaceLifecycle {
     const identity = options.author
       ? ['-c', `user.name=${options.author.name}`, '-c', `user.email=${options.author.email}`]
       : [];
-    await this.#git.run([...identity, 'commit', '--quiet', '-m', message], { cwd: workspace.path });
+    // No hooks (repository content, not authorized to run) and no signing
+    // (could block on a passphrase prompt): these are harness-made task commits.
+    await this.#git.run(
+      [
+        ...identity,
+        '-c',
+        'commit.gpgsign=false',
+        'commit',
+        '--quiet',
+        '--no-verify',
+        '-m',
+        message,
+      ],
+      { cwd: workspace.path },
+    );
     return this.#git.output(['rev-parse', 'HEAD'], workspace.path);
   }
 

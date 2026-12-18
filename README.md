@@ -8,7 +8,9 @@ software-development workflows across repositories.
 > **Status:** early. Working so far: the provider-independent agent layer, the Claude
 > Code and Codex CLI adapters, the `doctor` command, a deterministic workflow
 > engine (run state is in memory only), isolated Git worktrees per task, and
-> command-based validation (type checks, lint, tests, builds).
+> command-based validation (type checks, lint, tests, builds), and a complete
+> feature-development workflow (plan → implement → validate → review → correct →
+> human approval); see [docs/feature-workflow.md](docs/feature-workflow.md).
 
 ## Requirements
 

@@ -29,3 +29,4 @@ export type * from './workspace/lifecycle.js';
 export * from './workspace/manager.js';
 export * from './workspace/repository.js';
 export * from './validation/index.js';
+export * from './workflows/feature/index.js';

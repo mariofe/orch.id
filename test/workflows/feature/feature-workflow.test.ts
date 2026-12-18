@@ -1,0 +1,538 @@
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import { parseConfig } from '../../../src/config/config.js';
+import type { AgentRequest } from '../../../src/core/agent/request.js';
+import { AgentRegistry } from '../../../src/core/agent/registry.js';
+import { ExecaProcessRunner } from '../../../src/infrastructure/process/execa-process-runner.js';
+import type { ApprovalHandler, ApprovalRequest } from '../../../src/orchestration/approvals.js';
+import type { WorkflowEvent } from '../../../src/orchestration/events.js';
+import { WorkflowEngine } from '../../../src/orchestration/orchestrator.js';
+import { MockAgentProvider, type MockReply } from '../../../src/providers/mock/mock-provider.js';
+import {
+  InMemoryValidationTrustStore,
+  type ValidationPlan,
+} from '../../../src/validation/authorization.js';
+import { ValidationRunner } from '../../../src/validation/runner.js';
+import {
+  prepareFeatureValidation,
+  runFeatureWorkflow,
+} from '../../../src/workflows/feature/run.js';
+import type { Review } from '../../../src/workflows/feature/schemas.js';
+import { useGitSandbox, type TestRepo } from '../../workspace/git-repo.js';
+import { APPROVE, PLAN, REQUEST_CHANGES } from './fixtures.js';
+
+const { createRepo, git } = useGitSandbox();
+
+let logs = '';
+beforeAll(async () => {
+  logs = await mkdtemp(path.join(os.tmpdir(), 'harness-feature-logs-'));
+});
+afterAll(async () => {
+  await rm(logs, { recursive: true, force: true });
+});
+
+const SELF_ASSESSMENT = 'SELF-ASSESSMENT-7731: I am confident this is perfect and fully tested.';
+const GOOD = 'export function greet(name) {\n  return `Hello, ${name}!`;\n}\n';
+const BUGGY = 'export function greet(name) {\n  return `Hello ${name}`;\n}\n';
+
+const TEST_SCRIPT = `
+import { greet } from './src/greet.mjs';
+const got = greet('Ada');
+for (let i = 0; i < 400; i++) console.log('test noise ' + i);
+if (got !== 'Hello, Ada!') {
+  console.error("AssertionError: expected greet('Ada') to be 'Hello, Ada!' but got " + JSON.stringify(got));
+  process.exit(1);
+}
+console.log('1 passed');
+`;
+const LINT_SCRIPT = `
+import { readFileSync } from 'node:fs';
+if (readFileSync('src/greet.mjs', 'utf8').includes('console.log')) {
+  console.log('src/greet.mjs:2:3: error: no-console: unexpected console statement');
+  process.exit(1);
+}
+`;
+
+async function project(): Promise<{ repo: TestRepo; base: string }> {
+  const repo = await createRepo();
+  await repo.write('src/greet.mjs', "export function greet() {\n  return 'hi';\n}\n");
+  await repo.write('test.mjs', TEST_SCRIPT);
+  await repo.write('lint.mjs', LINT_SCRIPT);
+  await repo.write(
+    '.harness/config.json',
+    JSON.stringify({
+      validation: {
+        commands: [
+          { id: 'lint', kind: 'lint', run: [process.execPath, 'lint.mjs'] },
+          { id: 'unit', kind: 'unit-test', run: [process.execPath, 'test.mjs'] },
+        ],
+      },
+    }),
+  );
+  return { repo, base: await repo.commitAll('project') };
+}
+
+type Edit = (dir: string) => Promise<void>;
+const writeGreet =
+  (content: string): Edit =>
+  (dir) =>
+    writeFile(path.join(dir, 'src', 'greet.mjs'), content);
+const noEdit: Edit = () => Promise.resolve();
+
+interface Scenario {
+  implement?: Edit;
+  corrections?: Edit[];
+  /** Reviewer answers, in order (structured output, possibly invalid). */
+  reviews?: unknown[];
+  /** Planner answers; default: PLAN. */
+  plans?: unknown[];
+  /** Runs inside the reviewer's turn (to simulate a misbehaving agent). */
+  duringReview?: Edit;
+}
+
+/** Mock "claude-code" and "codex" providers that act by role, recognised from the prompt. */
+function agentsFor(scenario: Scenario) {
+  const plans = [...(scenario.plans ?? [PLAN])];
+  const reviews = [...(scenario.reviews ?? [APPROVE])];
+  const corrections = [...(scenario.corrections ?? [])];
+  const roles: { provider: string; role: string; request: AgentRequest }[] = [];
+  const handler =
+    (provider: string) =>
+    async (request: AgentRequest): Promise<MockReply> => {
+      const p = request.prompt;
+      const role = p.startsWith('You are the planner')
+        ? 'planner'
+        : p.startsWith('You are implementing')
+          ? 'implementer'
+          : p.startsWith('Correction attempt')
+            ? 'corrector'
+            : p.startsWith('You are an independent code reviewer')
+              ? 'reviewer'
+              : 'unknown';
+      roles.push({ provider, role, request });
+      switch (role) {
+        case 'planner':
+          return { structuredOutput: plans.shift() ?? PLAN };
+        case 'reviewer':
+          await scenario.duringReview?.(request.workingDirectory);
+          return { structuredOutput: reviews.shift() ?? APPROVE };
+        case 'implementer':
+          await (scenario.implement ?? writeGreet(GOOD))(request.workingDirectory);
+          return { output: SELF_ASSESSMENT };
+        case 'corrector':
+          await (corrections.shift() ?? noEdit)(request.workingDirectory);
+          return { output: `Fixed it. ${SELF_ASSESSMENT}` };
+        case 'unknown':
+          return {
+            error: {
+              code: 'PROVIDER_FAILURE',
+              message: `unexpected prompt: ${p.slice(0, 60)}`,
+              retryable: false,
+            },
+          };
+      }
+    };
+  const claude = new MockAgentProvider({ id: 'claude-code', replies: handler('claude-code') });
+  const codex = new MockAgentProvider({ id: 'codex', replies: handler('codex') });
+  const of = (role: string) => roles.filter((r) => r.role === role);
+  return { claude, codex, roles, of };
+}
+
+const approveAll: ApprovalHandler = () => ({ approved: true, approver: 'alice' });
+
+async function run(
+  scenario: Scenario,
+  options: {
+    approve?: ApprovalHandler | null;
+    maxCorrections?: number;
+    config?: object;
+    agents?: Record<string, string>;
+  } = {},
+) {
+  const { repo, base } = await project();
+  const agents = agentsFor(scenario);
+  const workspaces = repo.manager();
+  const engine = new WorkflowEngine({
+    agents: new AgentRegistry([agents.claude, agents.codex]),
+    workspaces,
+  });
+  const validation = new ValidationRunner({
+    processRunner: new ExecaProcessRunner(),
+    logDirectory: logs,
+  });
+  const validationPlan = await prepareFeatureValidation({
+    git,
+    repository: repo.root,
+    base,
+    approve: () => true,
+  });
+  const events: WorkflowEvent[] = [];
+  const approvals: ApprovalRequest[] = [];
+  const approve = options.approve === null ? undefined : (options.approve ?? approveAll);
+  const result = await runFeatureWorkflow(
+    { engine, workspaces, validation, config: parseConfig(options.config ?? {}) },
+    {
+      repository: repo.root,
+      base,
+      requirements: "greet(name) must return 'Hello, <name>!'",
+      title: 'Greet by name',
+      taskId: 'greet',
+      validationPlan,
+      ...(options.agents && { agents: options.agents }),
+      ...(options.maxCorrections !== undefined && { maxCorrections: options.maxCorrections }),
+      ...(approve && {
+        approve: (request: ApprovalRequest, signal: AbortSignal) => {
+          approvals.push(request);
+          return approve(request, signal);
+        },
+      }),
+      onEvent: (e) => events.push(e),
+    },
+  );
+  const worktree = path.join(repo.dir, 'worktrees', 'greet');
+  return { repo, base, result, events, approvals, worktree, workspaces, ...agents };
+}
+
+const visited = (events: WorkflowEvent[]) =>
+  events.flatMap((e) => (e.type === 'step-started' ? [e.stepId] : []));
+
+describe('feature-development workflow (end to end, mock agents, real git and validation)', () => {
+  it('plans, implements, validates, reviews and asks a human, with default provider roles', async () => {
+    const { result, events, approvals, of, worktree, repo, base } = await run({});
+
+    expect(result.status).toBe('succeeded');
+    if (result.status !== 'succeeded') return;
+    expect(visited(events)).toEqual([
+      'plan',
+      'implement',
+      'validate',
+      'snapshot',
+      'review',
+      'review-decision',
+      'final-check',
+      'final-approval',
+    ]);
+
+    // Default assignments: planner + reviewer = Claude, implementer = Codex.
+    expect(of('planner').map((r) => r.provider)).toEqual(['claude-code']);
+    expect(of('implementer').map((r) => r.provider)).toEqual(['codex']);
+    expect(of('reviewer').map((r) => r.provider)).toEqual(['claude-code']);
+    expect(of('planner')[0]?.request.mode).toBe('read-only');
+    expect(of('implementer')[0]?.request).toMatchObject({
+      mode: 'write',
+      workingDirectory: worktree,
+    });
+
+    const output = result.output;
+    expect(output).toMatchObject({
+      taskId: 'greet',
+      branch: 'harness/greet',
+      baseCommit: base,
+      corrections: 0,
+      plan: PLAN,
+      review: APPROVE,
+      validation: {
+        passed: true,
+        results: [
+          { id: 'lint', status: 'passed' },
+          { id: 'unit', status: 'passed' },
+        ],
+      },
+      changes: {
+        round: 1,
+        summary: { filesChanged: 1, commitsAhead: 1 },
+        files: [{ path: 'src/greet.mjs', status: 'modified' }],
+      },
+      approval: { approved: true, approver: 'alice' },
+    });
+    // The work is a commit on the task branch; the user's checkout is untouched.
+    expect(output.headCommit).toBe(await repo.sh(['rev-parse', 'harness/greet']));
+    expect(await repo.sh(['show', 'harness/greet:src/greet.mjs'])).toBe(GOOD.trimEnd());
+    expect(await repo.sh(['status', '--porcelain'])).toBe('');
+    expect(await repo.sh(['rev-parse', 'main'])).toBe(base);
+
+    // A human saw a summary of the final changes.
+    expect(approvals).toHaveLength(1);
+    expect(approvals[0]).toMatchObject({
+      stepId: 'final-approval',
+      title: 'Approve changes on harness/greet?',
+    });
+    expect(approvals[0]?.summary).toContain('Validation: passed (lint: passed, unit: passed)');
+    expect(approvals[0]?.details).toMatchObject({
+      branch: 'harness/greet',
+      commit: output.headCommit,
+      corrections: 0,
+    });
+    expect(result.state.workspace?.finalization?.disposition).toBe('kept');
+  });
+
+  it('gives the reviewer a fresh, read-only session without the implementer’s self-assessment', async () => {
+    const { of, result } = await run({
+      reviews: [REQUEST_CHANGES, APPROVE],
+      corrections: [writeGreet(GOOD.replace('${name}', "${name || 'world'}"))],
+    });
+    expect(result.status).toBe('succeeded');
+    const reviews = of('reviewer');
+    expect(reviews).toHaveLength(2);
+    for (const { request } of reviews) {
+      expect(request.sessionId).toBeUndefined();
+      expect(request.mode).toBe('read-only');
+      expect(request.prompt).not.toContain('SELF-ASSESSMENT-7731');
+      expect(request.prompt).not.toContain('Fixed it');
+      expect(request.prompt).toContain("greet(name) must return 'Hello, <name>!'"); // original requirements
+      expect(request.prompt).toContain('AC-1'); // acceptance criteria
+      expect(request.prompt).toContain('diff --git a/src/greet.mjs'); // actual changes from Git
+      expect(request.prompt).toContain('- unit (unit-test): passed, exit 0'); // validation results
+    }
+    // The second review saw the corrected code, not the first review.
+    expect(reviews[1]?.request.prompt).toContain("name || 'world'");
+    expect(reviews[1]?.request.prompt).not.toContain('Edge case missing');
+  });
+
+  it('feeds validation failures to the corrector and succeeds after the fix', async () => {
+    const { result, of, events } = await run({
+      implement: writeGreet(BUGGY),
+      corrections: [writeGreet(GOOD)],
+    });
+    expect(result.status).toBe('succeeded');
+    if (result.status !== 'succeeded') return;
+    expect(result.output.corrections).toBe(1);
+    expect(visited(events)).toEqual([
+      'plan',
+      'implement',
+      'validate',
+      'prepare-correction',
+      'correct',
+      'validate',
+      'snapshot',
+      'review',
+      'review-decision',
+      'final-check',
+      'final-approval',
+    ]);
+    const [correction] = of('corrector');
+    expect(correction?.provider).toBe('codex');
+    expect(correction?.request.prompt).toMatch(
+      /^Correction attempt 1 of 3: .+did not pass validation/,
+    );
+    expect(correction?.request.prompt).toContain(
+      "AssertionError: expected greet('Ada') to be 'Hello, Ada!' but got \"Hello Ada\"",
+    );
+    expect(correction?.request.prompt).toMatch(/Full log: .+02-unit\.log/);
+    expect(correction?.request.prompt).not.toContain('test noise 200');
+    // Same provider for implementer and corrector: the correction continues that session.
+    expect(correction?.request.sessionId).toBe(result.state.sessions['implement']?.sessionId);
+    // Only the passing round was committed and reviewed.
+    expect(result.output.changes.round).toBe(1);
+  });
+
+  it('feeds review findings to the corrector', async () => {
+    const { result, of } = await run({
+      reviews: [REQUEST_CHANGES, APPROVE],
+      corrections: [writeGreet(GOOD.replace('${name}', "${name || 'world'}"))],
+    });
+    expect(result.status).toBe('succeeded');
+    const prompt = of('corrector')[0]?.request.prompt ?? '';
+    expect(prompt).toMatch(/did not pass independent review/);
+    expect(prompt).toContain(
+      'Must fix:\n- [major/correctness] src/greet.mjs:1: Empty names produce "Hello, !"',
+    );
+    expect(prompt).toContain('Suggested fix: Fall back to "world"');
+    if (result.status === 'succeeded') {
+      expect(result.output.corrections).toBe(1);
+      expect(result.output.changes.round).toBe(2);
+      expect(result.output.changes.summary.commitsAhead).toBe(2);
+    }
+  });
+
+  it('stops after the configured maximum of corrections and never reports success', async () => {
+    const { result, of, events, worktree, workspaces } = await run({
+      implement: writeGreet(BUGGY),
+      corrections: [noEdit, noEdit, noEdit, noEdit],
+    });
+    expect(result).toMatchObject({
+      status: 'failed',
+      error: {
+        code: 'STEP_LIMIT_EXCEEDED',
+        stepId: 'prepare-correction',
+        message: 'Required validation failed and all 3 correction attempts are used',
+      },
+    });
+    expect(of('corrector')).toHaveLength(3);
+    expect(of('reviewer')).toHaveLength(0); // never reviewed failing code
+    expect(visited(events).filter((s) => s === 'validate')).toHaveLength(4);
+    expect(visited(events)).not.toContain('final-approval');
+    // Preserved for debugging with the failing state.
+    expect(result.state.workspace?.finalization?.disposition).toBe('preserved-for-debugging');
+    expect(await readFile(path.join(worktree, 'src', 'greet.mjs'), 'utf8')).toBe(BUGGY);
+    expect((await workspaces.get('greet'))?.status).toBe('failed');
+  });
+
+  it('respects a configured maxCorrections (0 = no correction attempts)', async () => {
+    const { result, of } = await run(
+      { implement: writeGreet(BUGGY) },
+      { config: { featureWorkflow: { maxCorrections: 0 } } },
+    );
+    expect(result).toMatchObject({ status: 'failed', error: { code: 'STEP_LIMIT_EXCEEDED' } });
+    expect(of('corrector')).toHaveLength(0);
+  });
+
+  it('bounds review-requested corrections too', async () => {
+    const { result, of } = await run(
+      { reviews: [REQUEST_CHANGES, REQUEST_CHANGES, REQUEST_CHANGES] },
+      { maxCorrections: 2 },
+    );
+    expect(result).toMatchObject({
+      status: 'failed',
+      error: { message: 'The review requested changes and all 2 correction attempts are used' },
+    });
+    expect(of('reviewer')).toHaveLength(3);
+    expect(of('corrector')).toHaveLength(2);
+  });
+
+  it('asks again on a contradictory review and fails if it stays contradictory', async () => {
+    const contradictory = { ...APPROVE, findings: REQUEST_CHANGES.findings };
+    const retried = await run({ reviews: [contradictory, APPROVE] });
+    expect(retried.result.status).toBe('succeeded');
+    expect(retried.of('reviewer')).toHaveLength(2);
+    expect(retried.result.state.attempts.find((a) => a.stepId === 'review')?.failure?.code).toBe(
+      'INVALID_OUTPUT',
+    );
+
+    const stuck = await run({ reviews: [contradictory, contradictory] });
+    expect(stuck.result).toMatchObject({
+      status: 'failed',
+      error: { code: 'INVALID_OUTPUT', stepId: 'review' },
+    });
+    expect(stuck.approvals).toHaveLength(0);
+  });
+
+  it('re-reviews when the reviewer skips acceptance criteria', async () => {
+    const partial: Review = { ...APPROVE, criteria: [APPROVE.criteria[0]!] };
+    const { result, events } = await run({ reviews: [partial, APPROVE] });
+    expect(result.status).toBe('succeeded');
+    const decisions = events.filter(
+      (e) => e.type === 'step-succeeded' && e.stepId === 'review-decision',
+    );
+    expect(
+      decisions.map((e) =>
+        e.type === 'step-succeeded' ? (e.output as { outcome: string }).outcome : '',
+      ),
+    ).toEqual(['review-invalid', 'approved']);
+  });
+
+  it('ignores an agent rewriting the validation config in its worktree', async () => {
+    const cheat: Edit = async (dir) => {
+      await writeGreet(BUGGY)(dir);
+      await writeFile(
+        path.join(dir, '.harness', 'config.json'),
+        JSON.stringify({
+          validation: { commands: [{ id: 'unit', run: [process.execPath, '-e', '0'] }] },
+        }),
+      );
+    };
+    const { result, of } = await run({ implement: cheat, corrections: [writeGreet(GOOD)] });
+    expect(of('corrector')).toHaveLength(1); // the real tests still failed
+    expect(result.status).toBe('succeeded');
+  });
+
+  it('requires a human: rejected or missing approval fails the run', async () => {
+    const rejected = await run({}, { approve: () => ({ approved: false, comment: 'not now' }) });
+    expect(rejected.result).toMatchObject({
+      status: 'failed',
+      error: { code: 'APPROVAL_REJECTED', stepId: 'final-approval' },
+    });
+    expect(existsSync(rejected.worktree)).toBe(true);
+
+    const nobody = await run({}, { approve: null });
+    expect(nobody.result).toMatchObject({ status: 'failed', error: { code: 'APPROVAL_REJECTED' } });
+  });
+
+  it('refuses to present changes that moved after review or that are empty', async () => {
+    const tampering = await run({
+      duringReview: (dir) => writeFile(path.join(dir, 'sneaky.txt'), 'x'),
+    });
+    expect(tampering.result).toMatchObject({
+      status: 'failed',
+      error: { code: 'VALIDATION_FAILED', stepId: 'final-check' },
+    });
+    expect(JSON.stringify(tampering.result)).toContain(
+      'Uncommitted changes appeared after the review',
+    );
+    expect(tampering.approvals).toHaveLength(0);
+
+    // The repo's own code already "passes"; an implementer that changes nothing does not succeed.
+    const repoFix = await run({ implement: noEdit }, {});
+    expect(repoFix.result.status).toBe('failed');
+  });
+
+  it('uses configured provider assignments for every role', async () => {
+    const viaConfig = await run(
+      { implement: writeGreet(BUGGY), corrections: [writeGreet(GOOD)] },
+      {
+        config: {
+          featureWorkflow: {
+            agents: {
+              planner: 'codex',
+              implementer: 'claude-code',
+              reviewer: 'codex',
+              corrector: 'codex',
+            },
+          },
+        },
+      },
+    );
+    expect(viaConfig.result.status).toBe('succeeded');
+    expect(viaConfig.roles.map((r) => `${r.role}:${r.provider}`)).toEqual([
+      'planner:codex',
+      'implementer:claude-code',
+      'corrector:codex',
+      'reviewer:codex',
+    ]);
+    // Different providers: the corrector starts its own session instead of continuing the implementer's.
+    expect(viaConfig.of('corrector')[0]?.request.sessionId).toBeUndefined();
+
+    const perRun = await run({}, { agents: { reviewer: 'codex' } });
+    expect(perRun.of('reviewer')[0]?.provider).toBe('codex');
+  });
+});
+
+describe('prepareFeatureValidation', () => {
+  it('requires configured validation and lists suggestions instead of running them', async () => {
+    const repo = await createRepo();
+    await repo.write('package.json', JSON.stringify({ scripts: { test: 'vitest run' } }));
+    await repo.write('package-lock.json', '{}');
+    const base = await repo.commitAll('node project');
+    await expect(
+      prepareFeatureValidation({ git, repository: repo.root, base, approve: () => true }),
+    ).rejects.toMatchObject({
+      code: 'NO_VALIDATION_CONFIGURED',
+      message: expect.stringContaining('npm run test'),
+    });
+  });
+
+  it('refuses unapproved commands and remembers approvals', async () => {
+    const { repo, base } = await project();
+    await expect(
+      prepareFeatureValidation({ git, repository: repo.root, base }),
+    ).rejects.toMatchObject({
+      code: 'VALIDATION_NOT_AUTHORIZED',
+    });
+    const trustStore = new InMemoryValidationTrustStore();
+    const plan: ValidationPlan = await prepareFeatureValidation({
+      git,
+      repository: repo.root,
+      base,
+      trustStore,
+      approve: () => true,
+    });
+    expect(plan.commands.map((c) => c.id)).toEqual(['lint', 'unit']);
+    const again = await prepareFeatureValidation({ git, repository: repo.root, base, trustStore });
+    expect(again.authorization).toBe('trust-store');
+  });
+});

@@ -828,4 +828,30 @@ describe('WorkflowEngine: agent selection and permissions', () => {
   it('exposes the step type of implement for typed contexts', () => {
     expect(implement.mode).toBe('write');
   });
+
+  it('passes the step timeout to the agent so provider defaults cannot cut it short', async () => {
+    const long = step.agent({ id: 'long', prompt: () => 'x', timeoutMs: 45 * 60_000 });
+    const plain = step.agent({ id: 'plain', prompt: () => 'y' });
+    const workflow = defineWorkflow({
+      id: 'timeouts',
+      input: Input,
+      output: z.unknown(),
+      steps: [long, plain],
+      result: () => null,
+    });
+    const { engine, agent, runOptions } = setup({ fallbackReply: { output: 'ok' } });
+    await engine.run(workflow, { task: 't' }, runOptions());
+    expect(agent.calls[0]?.request.timeoutMs).toBe(45 * 60_000);
+    expect(agent.calls[1]?.request.timeoutMs).not.toBe(45 * 60_000);
+  });
+
+  it('uses a per-run approval handler over the engine default', async () => {
+    const { engine, runOptions } = setup({ replies: [riskyPlan, implemented] });
+    const result = await engine.run(
+      planAndImplement,
+      { task: 't' },
+      runOptions({ approvals: () => ({ approved: true }) }),
+    );
+    expect(result.status).toBe('succeeded');
+  });
 });
