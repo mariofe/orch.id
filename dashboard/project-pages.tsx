@@ -1,11 +1,14 @@
-import { useState, type SubmitEvent } from 'react';
+import { useEffect, useId, useState, type SubmitEvent } from 'react';
 
 import type {
+  DirectoryEntry,
+  DirectoryListing,
   LoadedMemory,
   MemoryProposal,
   MemoryRequest,
   Project,
   ProjectCheck,
+  RepositorySearch,
 } from '../src/dashboard/types.js';
 import { Patch } from './task-detail.js';
 import {
@@ -21,6 +24,37 @@ import {
   useResource,
 } from './ui.js';
 
+const SEARCH_DELAY_MS = 220;
+
+type PickerRow =
+  | { kind: 'parent'; path: string }
+  | { kind: 'here'; path: string }
+  | { kind: 'entry'; entry: DirectoryEntry };
+
+/** Paths typed with a leading slash or tilde browse folders; anything else searches. */
+function isPathQuery(text: string): boolean {
+  return /^(~(?=$|[\\/])|[\\/]|[A-Za-z]:[\\/])/.test(text);
+}
+
+function tilde(file: string, home: string | undefined): string {
+  if (!home) return file;
+  if (file === home) return '~';
+  return file.startsWith(`${home}/`) ? `~${file.slice(home.length)}` : file;
+}
+
+function useDebounced<T>(value: T, delay: number): T {
+  const [current, setCurrent] = useState(value);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setCurrent(value);
+    }, delay);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [value, delay]);
+  return current;
+}
+
 export function AddProject({
   onClose,
   onAdded,
@@ -28,29 +62,90 @@ export function AddProject({
   onClose: () => void;
   onAdded: (project: Project) => void;
 }) {
+  const [query, setQuery] = useState('');
+  const [selected, setSelected] = useState<DirectoryEntry>();
+  const [active, setActive] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const listId = useId();
+  const typed = query.trim();
+  const pathMode = typed === '' || isPathQuery(typed);
+  // In path mode the text is "<folder>/<filter>": list the folder, filter by the rest.
+  const folder = pathMode ? typed.replace(/[^\\/]*$/, '') || typed : '';
+  const filter = pathMode && folder !== typed ? typed.slice(folder.length).toLowerCase() : '';
+  const debounced = useDebounced(pathMode ? '' : typed, SEARCH_DELAY_MS);
+  const listing = useResource<DirectoryListing>(
+    pathMode ? `/directories${folder ? `?path=${encodeURIComponent(folder)}` : ''}` : null,
+  );
+  const search = useResource<RepositorySearch>(
+    !pathMode && debounced === typed && debounced
+      ? `/directories/search?q=${encodeURIComponent(debounced)}`
+      : null,
+  );
+  const home = listing?.data?.home ?? homeOf(search?.data);
+
+  const rows: PickerRow[] = [];
+  if (pathMode && listing?.data) {
+    const here = listing.data;
+    if (here.parent && !filter) rows.push({ kind: 'parent', path: here.parent });
+    if (here.repository && !filter) rows.push({ kind: 'here', path: here.path });
+    for (const entry of here.entries)
+      if (entry.name.toLowerCase().startsWith(filter)) rows.push({ kind: 'entry', entry });
+  } else if (!pathMode && search?.data) {
+    for (const entry of search.data.results) rows.push({ kind: 'entry', entry });
+  }
+  const searching = !pathMode && (debounced !== typed || !search);
+  const highlighted = Math.min(active, rows.length - 1);
+
+  function browse(directory: string) {
+    setQuery(`${tilde(directory, home)}/`.replace(/\/+$/, '/'));
+    setActive(0);
+  }
+  function choose(row: PickerRow) {
+    setError('');
+    if (row.kind === 'parent') browse(row.path);
+    else if (row.kind === 'here')
+      setSelected({
+        name: row.path.split(/[\\/]/).pop() ?? row.path,
+        path: row.path,
+        repository: true,
+      });
+    else if (row.entry.repository) setSelected(row.entry);
+    else browse(row.entry.path);
+  }
+
   async function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    const name = formText(data, 'name');
+    const root = selected?.path ?? (isPathQuery(typed) ? typed : '');
+    if (!root) {
+      setError('Choose a repository from the list or type its path.');
+      return;
+    }
+    const name = formText(new FormData(event.currentTarget), 'name');
     setBusy(true);
     setError('');
     try {
-      onAdded(
-        await api<Project>('/projects', 'POST', {
-          root: formText(data, 'root'),
-          ...(name && { name }),
-        }),
-      );
+      onAdded(await api<Project>('/projects', 'POST', { root, ...(name && { name }) }));
     } catch (problem) {
       setError(messageOf(problem));
     } finally {
       setBusy(false);
     }
   }
+
+  const loadError = pathMode ? listing?.error : search?.error;
+  let status: string;
+  if (loadError) status = loadError;
+  else if (pathMode)
+    status = listing?.data
+      ? `${tilde(listing.data.path, home)} · ${plural(rows.filter((row) => row.kind === 'entry').length, 'folder')}${listing.data.truncated ? ' (first 500)' : ''}`
+      : 'Opening…';
+  else if (searching) status = 'Searching your home folder…';
+  else
+    status = `${plural(rows.length, 'repository', 'repositories')} named like “${typed}”${search?.data?.truncated ? ', search stopped early: refine it or type a path' : ''}`;
+
   return (
-    <Dialog title="Add a local project" onClose={onClose}>
+    <Dialog title="Add a local project" onClose={onClose} wide>
       <form
         className="form"
         onSubmit={(event) => {
@@ -58,32 +153,167 @@ export function AddProject({
         }}
       >
         <label>
-          Git repository path
-          <input
-            name="root"
-            data-initial-focus
-            required
-            autoComplete="off"
-            placeholder="/path/to/your/repository"
-          />
+          Find a Git repository
+          <span className="picker-search">
+            <Icon name="search" size={16} />
+            <input
+              role="combobox"
+              aria-expanded="true"
+              aria-controls={listId}
+              aria-autocomplete="list"
+              {...(rows[highlighted] && {
+                'aria-activedescendant': `${listId}-${String(highlighted)}`,
+              })}
+              data-initial-focus
+              autoComplete="off"
+              spellCheck={false}
+              value={query}
+              placeholder="Search by name, or type a path such as ~/code/"
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setActive(0);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                  event.preventDefault();
+                  const step = event.key === 'ArrowDown' ? 1 : -1;
+                  setActive(Math.max(0, Math.min(rows.length - 1, highlighted + step)));
+                } else if (event.key === 'Enter') {
+                  const row = rows[highlighted];
+                  // Enter on the chosen repository submits the form; on anything else it opens or selects.
+                  if (row && !(row.kind !== 'parent' && selected?.path === pathOf(row))) {
+                    event.preventDefault();
+                    choose(row);
+                  }
+                }
+              }}
+            />
+          </span>
         </label>
+        <p className="picker-status" aria-live="polite">
+          {status}
+        </p>
+        <ul className="picker-list" id={listId} role="listbox" aria-label="Folders">
+          {rows.map((row, index) => {
+            const isActive = index === highlighted;
+            const entry = row.kind === 'entry' ? row.entry : undefined;
+            const rowPath = pathOf(row);
+            const chosen = row.kind !== 'parent' && selected?.path === rowPath;
+            return (
+              <li
+                key={`${row.kind}:${rowPath}`}
+                id={`${listId}-${String(index)}`}
+                role="option"
+                aria-selected={chosen}
+                className={['picker-row', isActive && 'active', chosen && 'chosen']
+                  .filter(Boolean)
+                  .join(' ')}
+                onMouseEnter={() => {
+                  setActive(index);
+                }}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                }}
+                onClick={() => {
+                  choose(row);
+                }}
+              >
+                <Icon
+                  name={
+                    row.kind === 'parent'
+                      ? 'arrow'
+                      : entry?.repository || row.kind === 'here'
+                        ? 'branch'
+                        : 'folder'
+                  }
+                  size={16}
+                />
+                <span className="picker-name">
+                  {row.kind === 'parent'
+                    ? 'Parent folder'
+                    : row.kind === 'here'
+                      ? 'This folder'
+                      : entry?.name}
+                  {(pathMode ? row.kind !== 'entry' : true) && (
+                    <small>{tilde(rowPath, home)}</small>
+                  )}
+                </span>
+                {entry?.projectId ? (
+                  <span className="picker-tag">Added</span>
+                ) : entry?.repository || row.kind === 'here' ? (
+                  <span className="picker-tag git">Git</span>
+                ) : (
+                  row.kind === 'entry' && <Icon name="chevron" size={14} />
+                )}
+              </li>
+            );
+          })}
+          {rows.length === 0 && !searching && !loadError && (
+            <li className="picker-empty">
+              {pathMode ? 'No folders here.' : 'No repositories found under your home folder.'}
+            </li>
+          )}
+        </ul>
+        <div className="picker-selection">
+          {selected ? (
+            <>
+              <Icon name="check" size={16} />
+              <span>
+                <strong>{selected.name}</strong>
+                <small>{tilde(selected.path, home)}</small>
+              </span>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Clear selection"
+                onClick={() => {
+                  setSelected(undefined);
+                }}
+              >
+                <Icon name="x" size={14} />
+              </button>
+            </>
+          ) : (
+            <small>Choose a repository marked Git, or type its full path and add it.</small>
+          )}
+        </div>
         <label>
           Display name <small>Optional</small>
-          <input name="name" maxLength={100} placeholder="Use the directory name" />
+          <input
+            name="name"
+            maxLength={100}
+            placeholder={selected ? selected.name : 'Use the directory name'}
+          />
         </label>
         {error && <Notice>{error}</Notice>}
         <div className="dialog-actions">
           <button type="button" className="button" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="button primary" disabled={busy}>
+          <button
+            type="submit"
+            className="button primary"
+            disabled={busy || (!selected && !isPathQuery(typed))}
+          >
             <Icon name="plus" size={16} />
-            {busy ? 'Adding…' : 'Add project'}
+            {busy ? 'Adding…' : selected?.projectId ? 'Open project' : 'Add project'}
           </button>
         </div>
       </form>
     </Dialog>
   );
+}
+
+function pathOf(row: PickerRow): string {
+  return row.kind === 'entry' ? row.entry.path : row.path;
+}
+
+function homeOf(search: RepositorySearch | undefined): string | undefined {
+  return search?.roots[0];
+}
+
+function plural(count: number, one: string, many = `${one}s`): string {
+  return `${String(count)} ${count === 1 ? one : many}`;
 }
 
 export function ProjectsPage({

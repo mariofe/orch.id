@@ -47,7 +47,9 @@ npm run dashboard -- --project .
 ```
 
 Open [the dashboard](http://127.0.0.1:4173/). Omit `--project` to choose a
-repository in the browser, or pass a different checkout path. Use
+repository in the browser, or pass a different checkout path. In **Add project**, type
+part of a repository's folder name to search your home folder, or type a path such
+as `~/code/` to browse folders and complete names. Use
 `--port 4180` to choose another loopback port and `--config /path/to/config.json`
 to use a particular harness configuration. The CLI continues to work independently.
 

@@ -10,6 +10,8 @@ import type { ArchivedOutput, FeatureTaskState } from '../workflows/feature/task
 import type { ProjectCheck, TaskSummary } from '../workflows/tasks.js';
 import type { ChangeSummary, FileChange } from '../workspace/changes.js';
 
+export type { DirectoryEntry, DirectoryListing, RepositorySearch } from './directories.js';
+
 export interface Project {
   id: string;
   name: string;

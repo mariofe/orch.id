@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readdir, realpath, stat } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 
@@ -24,6 +25,16 @@ import { TaskRouter } from '../routing/router.js';
 import { loadProjectConfig } from '../validation/project-config.js';
 import { ChangeSnapshotSchema } from '../workflows/feature/schemas.js';
 import type { TaskResult, TaskRunHooks } from '../workflows/tasks.js';
+import {
+  DirectoryError,
+  listDirectory,
+  resolveUserPath,
+  searchRepositories,
+  type DirectoryEntry,
+  type DirectoryListing,
+  type RepositorySearch,
+  type SearchLimits,
+} from './directories.js';
 import type {
   AgentMetrics,
   Decision,
@@ -79,8 +90,15 @@ export class DashboardService {
   readonly #jobs = new Map<string, Job>();
   readonly #listeners = new Set<(taskId: string | null) => void>();
   readonly #sanitize = new ContextSanitizer();
+  readonly #userHome: string;
+  readonly #searchLimits: Partial<SearchLimits>;
 
-  constructor(private readonly container: Container) {
+  constructor(
+    private readonly container: Container,
+    options: { userHome?: string; searchLimits?: Partial<SearchLimits> } = {},
+  ) {
+    this.#userHome = path.resolve(options.userHome ?? os.homedir());
+    this.#searchLimits = options.searchLimits ?? {};
     this.#projects = new FileRecordStore(path.join(container.home, 'dashboard', 'projects'), {
       schema: ProjectSchema,
     });
@@ -108,9 +126,39 @@ export class DashboardService {
     return record.data;
   }
 
-  async addProject(directory: string, name?: string): Promise<Project> {
-    if (!path.isAbsolute(directory))
+  /** Lists the subdirectories of a directory (default: the user's home) for the project picker. */
+  async browseDirectories(directory?: string): Promise<DirectoryListing> {
+    const listing = await listDirectory(directory ?? this.#userHome, this.#userHome).catch(
+      rethrowDirectoryError,
+    );
+    const added = await this.#projectRoots();
+    return {
+      ...listing,
+      entries: listing.entries.map((entry) => withProject(entry, added)),
+    };
+  }
+
+  /** Finds Git repositories under the user's home whose folder name matches the query. */
+  async findRepositories(query: string, signal?: AbortSignal): Promise<RepositorySearch> {
+    const search = await searchRepositories(query, [this.#userHome], {
+      limits: this.#searchLimits,
+      ...(signal && { signal }),
+    });
+    const added = await this.#projectRoots();
+    return { ...search, results: search.results.map((entry) => withProject(entry, added)) };
+  }
+
+  async #projectRoots(): Promise<Map<string, string>> {
+    return new Map((await this.#projects.list()).map(({ data }) => [data.root, data.id]));
+  }
+
+  async addProject(input: string, name?: string): Promise<Project> {
+    let directory: string;
+    try {
+      directory = resolveUserPath(input, this.#userHome);
+    } catch {
       throw new DashboardError(400, 'Enter an absolute path to a local Git repository');
+    }
     const info = await this.container.workspaces.detect(directory);
     if (info.isWorktree)
       throw new DashboardError(400, 'Register the main checkout of the repository');
@@ -816,4 +864,14 @@ function metrics(runs: readonly WorkflowRunState[], byProvider: AgentMetrics[]):
     medianDurationMs,
     byProvider,
   };
+}
+
+function withProject(entry: DirectoryEntry, roots: ReadonlyMap<string, string>): DirectoryEntry {
+  const projectId = roots.get(entry.path);
+  return projectId ? { ...entry, projectId } : entry;
+}
+
+function rethrowDirectoryError(error: unknown): never {
+  if (error instanceof DirectoryError) throw new DashboardError(error.status, error.message);
+  throw error;
 }

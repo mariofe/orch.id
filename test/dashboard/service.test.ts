@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { acceptDashboardRequest } from '../../src/dashboard/http.js';
+import { realpath } from 'node:fs/promises';
+import type { AddressInfo } from 'node:net';
+import path from 'node:path';
+
+import { acceptDashboardRequest, createDashboardServer } from '../../src/dashboard/http.js';
 import { MockAgentProvider } from '../../src/providers/mock/mock-provider.js';
 import { DashboardService } from '../../src/dashboard/service.js';
 import { agents, cli, makeProject, useHarnessHomes } from '../cli/harness.js';
@@ -268,5 +272,49 @@ describe('dashboard task and project integration', () => {
     );
     await dashboard.removeProject(project.id);
     expect((await dashboard.overview()).projects.map(({ id }) => id)).toEqual([unrelated.id]);
+  });
+});
+
+describe('finding projects on disk', () => {
+  it('browses and searches folders, marks added projects, and accepts ~ paths', async () => {
+    const repo = await makeProject(createRepo);
+    const userHome = await realpath(path.dirname(repo.root));
+    const localCli = cli(home(), repo.root, agents({}).providers);
+    const dashboard = new DashboardService(localCli.container, { userHome });
+    const name = path.basename(repo.root);
+
+    const before = await dashboard.browseDirectories();
+    expect(before).toMatchObject({ path: userHome, home: userHome });
+    expect(before.entries).toContainEqual({
+      name,
+      path: await realpath(repo.root),
+      repository: true,
+    });
+
+    const found = await dashboard.findRepositories(name.slice(0, 3));
+    expect(found.results.map((r) => r.path)).toEqual([await realpath(repo.root)]);
+
+    const project = await dashboard.addProject(`~/${name}`);
+    expect(project.root).toBe(await realpath(repo.root));
+    expect((await dashboard.findRepositories(name)).results[0]?.projectId).toBe(project.id);
+    expect((await dashboard.browseDirectories('~')).entries[0]?.projectId).toBe(project.id);
+    await expect(dashboard.addProject('relative/path')).rejects.toMatchObject({ status: 400 });
+    await expect(dashboard.browseDirectories('~/missing')).rejects.toMatchObject({ status: 404 });
+
+    const dashboardServer = createDashboardServer(dashboard, new Map([['/', Buffer.from('')]]));
+    const { server } = dashboardServer;
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const base = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/api`;
+      const search = await fetch(`${base}/directories/search?q=${encodeURIComponent(name)}`);
+      expect(search.status).toBe(200);
+      expect(((await search.json()) as { results: unknown[] }).results).toHaveLength(1);
+      const listing = await fetch(`${base}/directories?path=${encodeURIComponent('~')}`);
+      expect(((await listing.json()) as { path: string }).path).toBe(userHome);
+      expect((await fetch(`${base}/directories/search?q=`)).status).toBe(400);
+      expect((await fetch(`${base}/directories?path=nope`)).status).toBe(400);
+    } finally {
+      await dashboardServer.stop();
+    }
   });
 });

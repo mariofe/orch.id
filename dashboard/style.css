@@ -1762,3 +1762,111 @@ meter::-webkit-meter-optimum-value {
 .provider-command-buttons .button {
   min-height: 29px;
 }
+.picker-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.picker-search svg {
+  position: absolute;
+  left: 10px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.form .picker-search input {
+  flex: 1;
+  padding-left: 33px;
+}
+.form .picker-status {
+  margin-top: -4px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.picker-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  height: min(300px, 42dvh);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-tint);
+}
+.picker-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+  color: var(--ink);
+}
+.picker-row > svg {
+  color: var(--muted);
+}
+.picker-row.active {
+  background: var(--hover);
+}
+.picker-row.chosen {
+  background: var(--accent-tint);
+  color: var(--accent-text);
+}
+.picker-row.chosen > svg {
+  color: var(--accent-text);
+}
+.picker-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.picker-name small,
+.picker-selection span small {
+  font: 11px var(--mono);
+  color: var(--muted);
+}
+.picker-selection > small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.picker-tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.picker-tag.git {
+  border-color: var(--accent-line);
+  background: var(--accent-subtle);
+  color: var(--accent-text);
+}
+.picker-empty {
+  padding: 18px 8px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted);
+}
+.picker-selection {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 38px;
+  padding: 6px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  font-size: 13px;
+}
+.picker-selection > svg {
+  color: var(--accent-text);
+}
+.picker-selection > span {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

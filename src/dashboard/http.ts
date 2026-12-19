@@ -16,6 +16,8 @@ const ProjectCreate = z.strictObject({
   root: z.string().trim().min(1).max(4096),
   name: ProjectName.optional(),
 });
+const DirectoryPath = z.string().trim().min(1).max(4096).optional();
+const SearchQuery = z.string().trim().min(1).max(200);
 const TaskCreate = z.strictObject({
   projectId: z.uuid(),
   title: z.string().trim().min(1).max(120).optional(),
@@ -172,7 +174,12 @@ export function createDashboardServer(
       return;
     }
     if (pathname.startsWith('/api/')) {
-      const result = await api(service, request, url);
+      // Lets a long directory search stop when the browser gives up on it.
+      const closed = new AbortController();
+      response.once('close', () => {
+        closed.abort();
+      });
+      const result = await api(service, request, url, closed.signal);
       json(response, result.status, result.data);
       return;
     }
@@ -205,6 +212,7 @@ async function api(
   service: DashboardService,
   request: IncomingMessage,
   url: URL,
+  signal: AbortSignal,
 ): Promise<{ status: number; data: unknown }> {
   const parts = url.pathname
     .split('/')
@@ -220,6 +228,18 @@ async function api(
     if (id === undefined && method === 'GET') return ok(await service.providerHealth());
     if (id && action === 'status' && method === 'GET') return ok(await service.providerStatus(id));
     if (id && action === 'usage' && method === 'POST') return ok(await service.providerUsage(id));
+  }
+  if (resource === 'directories' && action === undefined && method === 'GET') {
+    if (id === undefined)
+      return ok(
+        await service.browseDirectories(
+          DirectoryPath.parse(url.searchParams.get('path') ?? undefined),
+        ),
+      );
+    if (id === 'search')
+      return ok(
+        await service.findRepositories(SearchQuery.parse(url.searchParams.get('q') ?? ''), signal),
+      );
   }
   if (resource === 'projects') {
     if (id === undefined && method === 'POST') {

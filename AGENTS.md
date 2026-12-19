@@ -304,7 +304,11 @@ startup so it stays paired with the running API across rebuilds. The process bin
 to IPv4 loopback. Keep the host, origin and browser mutation checks in place,
 and present the existing validation authorization and workflow approval
 requests before responding to them. Memory edits use a reviewed proposal bound
-to its project. `npm run dashboard` starts the local server.
+to its project. The project picker (`src/dashboard/directories.ts`) reads directory
+names only, never file contents. It searches the user's home folder breadth-first,
+with depth, directory, time and result limits. It skips hidden, dependency and media
+folders, follows no symbolic links, and never descends into a repository.
+`npm run dashboard` starts the local server.
 
 ### 7. Output conventions
 
