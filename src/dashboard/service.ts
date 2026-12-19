@@ -425,7 +425,7 @@ export class DashboardService {
         job,
         'routing',
         'harness',
-        `Selected ${decision.workflow} · ${decision.roles.map((role) => `${role.role}: ${role.preferred}`).join(', ')}`,
+        `Selected ${decision.workflow} (${decision.categoryReason}) · ${decision.roles.map((role) => `${role.role}: ${role.preferred}`).join(', ')}`,
       );
       const common = {
         repository: project.root,

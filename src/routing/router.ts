@@ -26,6 +26,7 @@ import {
   CATEGORY_FOR_KIND,
   CATEGORY_INFO,
   CATEGORY_PRECEDENCE,
+  READ_ONLY_KINDS,
   ROLE_NEEDS,
   TASK_CATEGORIES,
   type TaskCategory,
@@ -46,6 +47,7 @@ import {
 import {
   BUILTIN_RULES,
   classifyByRules,
+  requestsReadOnly,
   type ClassificationRule,
   type RuleClassification,
 } from './rules.js';
@@ -179,11 +181,18 @@ export class TaskRouter {
 
   async route(request: RouteRequest): Promise<RoutingDecision> {
     const routing = this.#routing;
-    const allowed = TASK_CATEGORIES.filter((c) => request.workflows.includes(this.workflowOf(c)));
+    const readOnly = requestsReadOnly(request.text);
+    // Advice defaults to a proposal when neither read-only topic matches.
+    const workflows = readOnly
+      ? READ_ONLY_KINDS.filter((kind) => request.workflows.includes(kind))
+      : request.workflows;
+    const allowed = TASK_CATEGORIES.filter((c) => workflows.includes(this.workflowOf(c)));
     if (allowed.length === 0) {
       throw new RoutingError(
         'ROUTING_INVALID',
-        `No task category runs ${request.workflows.join(' or ')}; check routing.categories`,
+        readOnly
+          ? 'The request asks for read-only work, but no read-only workflow is available for this request. Choose Architect or Review and check routing.categories.'
+          : `No task category runs ${workflows.join(' or ')}; check routing.categories`,
       );
     }
     const rules = classifyByRules(request.text, this.rules(request.project?.routing), {
@@ -192,7 +201,7 @@ export class TaskRouter {
     });
 
     // 1. Category.
-    const deterministic = rules.category ?? this.#defaultCategory(allowed, request.workflows);
+    const deterministic = rules.category ?? this.#defaultCategory(allowed, workflows);
     let category: TaskCategory;
     let source: CategorySource;
     let reason: string;
@@ -281,7 +290,7 @@ export class TaskRouter {
       text: request.text,
       category,
       categorySource: source,
-      categoryReason: reason,
+      categoryReason: readOnly ? `${reason}; request explicitly asks for read-only work` : reason,
       allowedCategories: allowed,
       rules,
       classifier,

@@ -39,6 +39,12 @@ categories that run `fix` (`bug-fix`, `test-generation`), `harness review` only 
 `code-review` and `architecture`. An explicit `--category` must fit too; otherwise
 the command fails without running anything.
 
+An explicit no-edit instruction such as “don't implement anything yet” narrows
+the choices to Architect and Review before topic scoring. When neither topic
+matches, the normal default applies if it's read-only, with Architect preferred
+otherwise. An explicitly selected write workflow or category conflicts with the
+instruction and fails before an agent runs.
+
 ### How the category is chosen
 
 In this order, first match wins:

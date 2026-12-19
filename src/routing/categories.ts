@@ -54,7 +54,7 @@ export const CATEGORY_FOR_KIND: Readonly<Record<WorkflowKind, TaskCategory>> = {
   architect: 'architecture',
 };
 
-export const READ_ONLY_KINDS: readonly WorkflowKind[] = ['review', 'architect'];
+export const READ_ONLY_KINDS: readonly WorkflowKind[] = ['architect', 'review'];
 
 /**
  * Ties resolve to the category listed first: those whose workflows check

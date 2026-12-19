@@ -690,6 +690,9 @@ that explains itself (sources, scores, origins, candidate checks, problems);
 - **Deterministic by default.** Category comes from an explicit flag, the command,
   keyword/pattern rules, or the default. Rules and their weights are data; never route
   on anything an agent wrote, except through the classifier below.
+- **Respect explicit no-edit instructions.** Intersect the caller's workflows
+  with Architect and Review before category scoring, classification, or
+  default selection. A conflicting explicit write workflow fails routing.
 - **The classifier only picks a category.** It is off by default, runs read-only in a
   fresh session, gets the request as redacted untrusted data, and its answer is
   schema-validated. Out-of-set or low-confidence answers are rejected (the

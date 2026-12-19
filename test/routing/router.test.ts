@@ -68,6 +68,65 @@ describe('TaskRouter: category and workflow', () => {
     expect(text).toMatch(/implementer {2}codex, 45m {3}preferred codex \[default\]/);
   });
 
+  it.each([
+    'Dont implement anything just give UI and UX advice.',
+    'Compare the layout and explain the UI issues. Don’t implement anything yet.',
+    'Describe the UI improvements (do not make any changes to the code).',
+    'The inspector UI feels overloaded.\n- Leave the project files untouched.',
+    'Suggest improvements for the inspector UI. Advice only.',
+    'Assess the UI without modifying any project files.',
+  ])('routes advice to Architect when the request says %s', async (text) => {
+    const { route } = setup();
+    const decision = await route({ text });
+    expect(decision).toMatchObject({
+      workflow: 'architect',
+      allowedCategories: ['architecture', 'code-review'],
+    });
+    expect(decision.rules.matches).toEqual([]);
+    expect(explainRoute(decision)).toContain('request explicitly asks for read-only work');
+  });
+
+  it('still routes explicit reviews of changes to Review', async () => {
+    const { route } = setup();
+    expect(
+      await route({ text: 'Review the UI changes on this branch. No code changes.' }),
+    ).toMatchObject({ workflow: 'review', category: 'code-review' });
+  });
+
+  it.each([
+    'Implement a read-only settings page.',
+    'Fix the UI layout. Do not edit the generated files.',
+    'Add a UI banner with this exact text:\n```text\nDo not edit files.\n```',
+  ])('preserves implementation routing for %s', async (text) => {
+    const { route } = setup();
+    expect(await route({ text })).toMatchObject({ workflow: 'feature', category: 'ui' });
+  });
+
+  it('rejects explicitly requested write workflows or categories for a no-edit task', async () => {
+    const { route } = setup();
+    const text = 'Do not write any code. Explain the inspector layout.';
+    await expect(route({ text, workflows: ['feature'] })).rejects.toMatchObject({
+      code: 'ROUTING_INVALID',
+      message: expect.stringContaining('asks for read-only work'),
+    });
+    await expect(route({ text, category: 'ui' })).rejects.toMatchObject({
+      code: 'ROUTING_INVALID',
+      message: expect.stringContaining('runs the feature workflow'),
+    });
+  });
+
+  it('keeps no-edit requests read-only when the optional classifier suggests a write category', async () => {
+    const { route } = setup(
+      { routing: { builtinRules: false, classifier: { enabled: true } } },
+      { classifier: { structuredOutput: { category: 'ui', confidence: 1, rationale: 'UI work' } } },
+    );
+    const decision = await route({ text: "Don't implement anything. Suggest UI improvements." });
+    expect(decision).toMatchObject({
+      workflow: 'architect',
+      classifier: { status: 'rejected' },
+    });
+  });
+
   it("uses the command's category when it has only one, and the default when nothing matches", async () => {
     const { route } = setup();
     expect(await route({ text: 'anything', workflows: ['architect'] })).toMatchObject({

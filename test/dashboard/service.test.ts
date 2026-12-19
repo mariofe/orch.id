@@ -41,6 +41,35 @@ describe('dashboard origin checks', () => {
 });
 
 describe('dashboard task and project integration', () => {
+  it('automatically runs advice-only UI requests in Architect', async () => {
+    const repo = await makeProject(createRepo, { validation: false });
+    const agent = agents({});
+    const dashboard = new DashboardService(cli(home(), repo.root, agent.providers).container);
+    try {
+      const project = await dashboard.addProject(repo.root);
+      const task = await dashboard.start({
+        projectId: project.id,
+        workflow: 'auto',
+        requirements: 'Dont implement anything just give UI and UX advice.',
+        projectCheckout: true,
+        settings: {},
+      });
+      await vi.waitFor(async () => {
+        const detail = await dashboard.detail(task.taskId);
+        expect(detail.row).toMatchObject({ workflow: 'architect', status: 'succeeded' });
+        expect(detail.task?.workspace).toBeNull();
+        expect(
+          detail.logs.some(({ text }) => text.includes('request explicitly asks for read-only')),
+        ).toBe(true);
+      });
+      expect(agent.roles()).toEqual(['architect:claude-code', 'critic:codex']);
+      expect(await repo.sh(['branch', '--show-current'])).toBe('main');
+      expect(await repo.sh(['status', '--porcelain'])).toBe('');
+    } finally {
+      await dashboard.stop();
+    }
+  });
+
   it.each([false, true])(
     'runs a feature through approval and resume (project checkout: %s)',
     async (projectCheckout) => {

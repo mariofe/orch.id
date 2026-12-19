@@ -179,6 +179,31 @@ export function countWords(text: string): number {
   return text.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
 }
 
+// Only direct, unqualified instructions count. A request to implement a
+// read-only feature or to leave a particular file alone can still need edits.
+const READ_ONLY_DIRECTIVES = [
+  /^(?:do not|don['’]?t) implement(?: anything| any changes)?$/iu,
+  /^(?:do not|don['’]?t) (?:edit|modify|change|touch|write) (?:any |the )?(?:code|files|project files|anything|repository|repo)$/iu,
+  /^(?:do not|don['’]?t) make (?:any )?(?:code )?changes(?: to (?:the )?(?:code|files|project))?$/iu,
+  /^no (?:code changes|file edits|edits|implementation)$/iu,
+  /^leave (?:the )?(?:code|files|project files|repository|repo) (?:untouched|unchanged)$/iu,
+  /^(?:read[- ]only(?: (?:analysis|assessment|review))?|(?:analysis|advice) only)$/iu,
+  /\bwithout (?:implementing anything|making (?:any )?(?:code )?changes|(?:editing|modifying|changing) (?:any |the )?(?:code|files|project files))$/iu,
+];
+
+/** Detect explicit limits on what the task may change before scoring its topic. */
+export function requestsReadOnly(text: string): boolean {
+  const prose = text.replace(/(`{3}|~{3})[\s\S]*?(?:\1|$)/gu, '');
+  return prose.split(/[\n.!?;,:()]/u).some((clause) => {
+    const directive = clause
+      .trim()
+      .replace(/\s+/gu, ' ')
+      .replace(/^(?:(?:[-*+]|#{1,6}) )?(?:please )?/iu, '')
+      .replace(/ (?:yet\b|for now\b|just\b).*$/iu, '');
+    return READ_ONLY_DIRECTIVES.some((pattern) => pattern.test(directive));
+  });
+}
+
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function keywordMatches(text: string, keyword: string): boolean {
