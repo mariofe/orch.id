@@ -65,6 +65,8 @@ execution path, inspect logs, diffs, validation and review, or act on an
 approval. **Decide later** pauses an approval checkpoint so you can resume it.
 **Retry** on a failed or canceled task starts a new task with the same request,
 workflow, agents, models and base commit; the original task and its branch stay.
+If setup failed before a checkpoint, Retry uses the original form settings while
+the failed task is still in the dashboard. A Git base of `HEAD` is resolved again.
 The branch your project checkout is on is shown next to the project name and on
 each task, highlighted when it is detached or a task branch.
 The **Git diff** tab shows the task's branch, worktree and commit count, with

@@ -77,6 +77,7 @@ export class DashboardError extends HarnessError {
 interface Job {
   row: TaskRow;
   requirements: string;
+  request?: TaskRequest;
   controller: AbortController;
   logs: LogLine[];
   nextLine: number;
@@ -393,6 +394,7 @@ export class DashboardService {
         updatedAt: new Date().toISOString(),
       },
       input.requirements,
+      input,
     );
     this.#execute(job, async (hooks) => {
       const projectConfig = await loadProjectConfig({ directory: project.root });
@@ -477,13 +479,13 @@ export class DashboardService {
    * models and base commit. The original task, its branch and worktree are kept.
    */
   async retry(id: string): Promise<TaskRow> {
-    const { task, project } = await this.#storedTask(id);
-    const { row } = await this.detail(id);
-    if (
-      (row.status !== 'failed' && row.status !== 'canceled') ||
-      this.#jobs.get(id)?.settled === false
-    )
+    const { row, task: savedTask } = await this.detail(id);
+    const job = this.#jobs.get(id);
+    if ((row.status !== 'failed' && row.status !== 'canceled') || job?.settled === false)
       throw new DashboardError(409, 'Only failed or canceled tasks can be retried');
+    // Setup can fail before the workflow writes its first checkpoint.
+    if (job?.request && !savedTask) return this.start(job.request);
+    const { task, project } = await this.#storedTask(id);
     const projectCheckout =
       task.workspace !== null && task.workspace.path === task.workspace.repositoryRoot;
     return this.start({
@@ -519,12 +521,13 @@ export class DashboardService {
     pending.answer(decision);
   }
 
-  #job(row: TaskRow, requirements: string): Job {
+  #job(row: TaskRow, requirements: string, request?: TaskRequest): Job {
     const previous = this.#jobs.get(row.taskId);
     if (previous?.settled === false) throw new DashboardError(409, 'Task is already running');
     const job: Job = {
       row,
       requirements,
+      ...(request && { request }),
       logs: previous?.logs ?? [],
       nextLine: previous?.nextLine ?? 0,
       controller: new AbortController(),

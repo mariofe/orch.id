@@ -144,7 +144,11 @@ export function DetailPage({
                 className="button primary"
                 type="button"
                 disabled={busy}
-                title="Start a new task with the same request, workflow, agents, models and base commit. This task and its branch are kept."
+                title={
+                  detail.task
+                    ? 'Start a new task with the same request, workflow, agents, models and base commit.'
+                    : 'Start a new task with the original form settings. If the base was HEAD, use the current commit.'
+                }
                 onClick={() => {
                   void act('retry');
                 }}

@@ -8,6 +8,61 @@ const { createRepo } = useGitSandbox();
 const home = useHarnessHomes();
 
 describe('retrying a task from the dashboard', () => {
+  it('retries a setup failure against the new HEAD after validation is configured', async () => {
+    const repo = await makeProject(createRepo, { validation: false });
+    const agent = agents({});
+    const dashboard = new DashboardService(cli(home(), repo.root, agent.providers).container);
+    try {
+      const project = await dashboard.addProject(repo.root, 'Greeting service');
+      const initial = await dashboard.start({
+        projectId: project.id,
+        title: 'Fix greeting',
+        workflow: 'fix',
+        requirements: 'Make greet greet Ada with punctuation.',
+        projectCheckout: true,
+        settings: { agents: { implementer: 'codex' }, models: { implementer: 'custom-model' } },
+      });
+      await vi.waitFor(async () => {
+        const detail = await dashboard.detail(initial.taskId);
+        expect(detail.row.status).toBe('failed');
+        expect(detail.row.error).toContain('No validation commands');
+        expect(detail.task).toBeNull();
+      });
+      expect(agent.calls).toHaveLength(0);
+
+      await repo.write(
+        '.harness/config.json',
+        JSON.stringify({
+          validation: {
+            commands: [{ id: 'unit', kind: 'unit-test', run: [process.execPath, 'test.mjs'] }],
+          },
+        }),
+      );
+      const base = await repo.commitAll('Configure validation');
+      const retry = await dashboard.retry(initial.taskId);
+      const approval = await vi.waitFor(async () => {
+        const detail = await dashboard.detail(retry.taskId);
+        expect(detail.decision?.kind).toBe('validation');
+        return detail.decision;
+      });
+      dashboard.decide(retry.taskId, approval?.id ?? '', 'approve');
+      await vi.waitFor(
+        async () => {
+          const detail = await dashboard.detail(retry.taskId);
+          expect(detail.row.status).toBe('succeeded');
+          expect(detail.task?.baseCommit).toBe(base);
+          expect(detail.task?.workspace?.path).toBe(repo.root);
+        },
+        { timeout: 5000 },
+      );
+      expect(agent.calls.find(({ role }) => role === 'implementer')?.request.model).toBe(
+        'custom-model',
+      );
+    } finally {
+      await dashboard.stop();
+    }
+  });
+
   it('starts a new task with the same request and keeps the failed one', async () => {
     const repo = await makeProject(createRepo);
     const script: Parameters<typeof agents>[0] = {
