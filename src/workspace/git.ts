@@ -1,10 +1,12 @@
+import { devNull } from 'node:os';
+
 import { HarnessError } from '../core/errors.js';
 import { redactSecrets } from '../core/redact.js';
 import { ProcessSpawnError } from '../infrastructure/process/execa-process-runner.js';
 import type { ProcessResult, ProcessRunner } from '../infrastructure/process/process-runner.js';
 
 /**
- * Git subcommands the harness never runs. They can discard or hide user work
+ * Git subcommands blocked by the generic runner. They can discard or hide user work
  * (`stash`, `clean`, `reset`, `checkout`, `restore`, `switch`), rewrite history
  * (`rebase`, `filter-branch`), delete unreachable objects (`gc`, `prune`), or
  * publish work (`push`). Enforced for every call, as a backstop to code review.
@@ -70,6 +72,29 @@ export class GitClient {
         args,
       });
     }
+    return this.#run(args, options);
+  }
+
+  /** The only switch operation available to the workspace manager. */
+  async switchToNewBranch(cwd: string, branch: string, baseCommit: string): Promise<void> {
+    await this.#run(
+      [
+        '-c',
+        `core.hooksPath=${devNull}`,
+        'switch',
+        '--no-guess',
+        '--no-overwrite-ignore',
+        '--no-recurse-submodules',
+        '-c',
+        branch,
+        '--',
+        baseCommit,
+      ],
+      { cwd },
+    );
+  }
+
+  async #run(args: readonly string[], options: GitRunOptions): Promise<ProcessResult> {
     const fullArgs = ['-c', 'core.quotePath=false', '-c', 'color.ui=false', ...args];
     let result: ProcessResult;
     try {

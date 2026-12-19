@@ -24,6 +24,7 @@ const TaskCreate = z.strictObject({
   requirements: z.string().trim().min(1).max(24_000),
   workflow: z.enum(['auto', ...WORKFLOW_KINDS]),
   base: z.string().trim().min(1).max(240).optional(),
+  projectCheckout: z.boolean().optional(),
   settings: WorkflowSettingsSchema.pick({ agents: true, models: true }).default({}),
 });
 const MemoryEdit = z.strictObject({
@@ -272,6 +273,7 @@ async function api(
     if (id && action === undefined && method === 'GET') return ok(await service.detail(id));
     if (id && action === 'archives' && method === 'GET') return ok(await service.archives(id));
     if (id && action === 'diff' && method === 'GET') return ok(await service.diff(id));
+    if (id && action === 'handoff' && method === 'GET') return ok(await service.handoff(id));
     if (id && action === 'resume' && method === 'POST') return ok(await service.resume(id), 202);
     if (id && action === 'cancel' && method === 'POST') {
       await service.cancel(id);

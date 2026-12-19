@@ -11,6 +11,12 @@ export interface WorkspaceLifecycle {
     taskId?: string;
     description?: string;
   }): Promise<{ workspace: RunWorkspace; warnings: readonly string[] }>;
+  /** Holds exclusive access while creating or resuming a task in the project checkout. */
+  withProjectCheckout?<T>(
+    repository: string,
+    work: (create: WorkspaceLifecycle['create']) => Promise<T>,
+    expectedBranch?: string,
+  ): Promise<T>;
   finalize(
     taskId: string,
     outcome: 'succeeded' | 'failed' | 'canceled',
@@ -35,6 +41,7 @@ export interface RunWorkspace {
   readonly path: string;
   readonly repositoryRoot: string;
   readonly baseCommit: string;
+  readonly projectCheckout?: boolean | undefined;
 }
 
 export interface WorkspaceFinalization {

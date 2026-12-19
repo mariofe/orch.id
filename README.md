@@ -56,9 +56,16 @@ to use a particular harness configuration. The CLI continues to work independent
 The browser uses the same providers, task checkpoints, worktrees, validation
 authorization, and memory review as the CLI. Select a workflow or let routing
 choose it, and override the agent or model per role when creating a task.
+For Quick, Fix, or Feature work, select **Edit on a task branch in the project
+folder** to use your current checkout. Start with a clean checkout and keep
+the task branch checked out while the task runs. orch.ai leaves that branch
+checked out when the task ends. The default uses a separate worktree.
 Press `N` for a new task or `/` to search the queue. Open a task to follow its
 execution path, inspect logs, diffs, validation and review, or act on an
 approval. **Decide later** pauses an approval checkpoint so you can resume it.
+The **Git diff** tab shows the task's branch, worktree and commit count, with
+commands to copy for opening the worktree, reviewing, merging and pushing. You
+run them yourself: the dashboard never pulls, pushes or switches branches.
 Live browser-run log lines are held by the dashboard process. Saved outputs
 and attempt history come from the harness store, including runs started by
 the CLI. Benchmarks compares saved results under `$HARNESS_HOME/benchmarks`

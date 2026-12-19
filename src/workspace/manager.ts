@@ -7,6 +7,7 @@ import path from 'node:path';
 import { z } from 'zod';
 
 import { HarnessError } from '../core/errors.js';
+import { FileLeases, StoreError } from '../persistence/record-store.js';
 import { collectChanges, trackedDiff, type ChangeSet, type ChangeSummary } from './changes.js';
 import type { GitClient } from './git.js';
 import type {
@@ -24,8 +25,8 @@ import { detectRepository, readStatus, type RepositoryInfo } from './repository.
  * metadata (refs, objects, config) is shared with the main repository.
  *
  * Safety rules, enforced here:
- * - the user's checkout is never modified: no stash, reset, checkout, clean;
- *   uncommitted user changes are reported as warnings, never moved;
+ * - the project checkout is unchanged by workspace creation unless explicitly
+ *   selected. That mode requires a clean checkout and takes a repository lease;
  * - every task starts from an explicitly given base commit;
  * - removing a worktree with changes, and every merge, requires an explicit
  *   approval callback returning `true`;
@@ -43,6 +44,7 @@ export const WorkspaceRecordSchema = z.object({
   repositoryRoot: z.string(),
   baseRef: z.string(),
   baseCommit: z.string(),
+  projectCheckout: z.boolean().optional(),
   status: z.enum(['active', 'succeeded', 'failed', 'canceled', 'merged', 'removed']),
   description: z.string().optional(),
   warnings: z.array(z.string()),
@@ -159,9 +161,60 @@ export class WorkspaceManager implements WorkspaceLifecycle {
     return detectRepository(this.#git, directory);
   }
 
-  /** Creates a new branch and worktree at the base commit. Never touches the user's checkout. */
-  async create(options: CreateWorkspaceOptions): Promise<CreatedWorkspace> {
+  /** Creates a new branch and worktree at the base commit. */
+  create(options: CreateWorkspaceOptions): Promise<CreatedWorkspace> {
+    return this.#create(options, false);
+  }
+
+  async withProjectCheckout<T>(
+    repository: string,
+    work: (create: (options: CreateWorkspaceOptions) => Promise<CreatedWorkspace>) => Promise<T>,
+    expectedBranch?: string,
+  ): Promise<T> {
+    const { root } = await this.detect(repository);
+    return this.#withCheckoutLease(root, async () => {
+      if (expectedBranch !== undefined) {
+        const info = await this.detect(root);
+        if (info.branch !== expectedBranch || info.operationInProgress) {
+          throw new WorkspaceError(
+            'WORKTREE_MISMATCH',
+            `Switch ${root} to ${expectedBranch} and finish any Git operation before resuming the task.`,
+          );
+        }
+      }
+      return work((options) => this.#create({ ...options, repository: root }, true));
+    });
+  }
+
+  async #withCheckoutLease<T>(root: string, work: () => Promise<T>): Promise<T> {
+    const gitDir = await this.#git.output(['rev-parse', '--absolute-git-dir'], root);
+    const leases = new FileLeases(path.join(gitDir, 'orch-ai'));
+    const lease = await leases.acquire('checkout').catch((error: unknown) => {
+      if (error instanceof StoreError && error.code === 'LEASE_HELD') {
+        throw new WorkspaceError('INVALID_STATE', `Another orch.ai operation is using ${root}`, {
+          cause: error,
+        });
+      }
+      throw error;
+    });
+    try {
+      return await work();
+    } finally {
+      await lease.release();
+    }
+  }
+
+  async #create(
+    options: CreateWorkspaceOptions,
+    projectCheckout: boolean,
+  ): Promise<CreatedWorkspace> {
     const repository = await this.detect(options.repository);
+    if (projectCheckout && (repository.status.dirty || repository.operationInProgress)) {
+      throw new WorkspaceError(
+        'UNCOMMITTED_CHANGES',
+        `Project checkout ${repository.root} must be clean and have no Git operation in progress.`,
+      );
+    }
     if (
       repository.root === this.root ||
       isInside(repository.root, this.root) ||
@@ -188,8 +241,8 @@ export class WorkspaceManager implements WorkspaceLifecycle {
     if (await this.#branchExists(repository.root, branch)) {
       throw new WorkspaceError('BRANCH_EXISTS', `Branch "${branch}" already exists`);
     }
-    const worktreePath = path.join(this.root, taskId);
-    if (existsSync(worktreePath) || existsSync(this.#metadataPath(taskId))) {
+    const worktreePath = projectCheckout ? repository.root : path.join(this.root, taskId);
+    if ((!projectCheckout && existsSync(worktreePath)) || existsSync(this.#metadataPath(taskId))) {
       throw new WorkspaceError(
         'PATH_EXISTS',
         `Workspace "${taskId}" already exists at ${worktreePath}`,
@@ -198,21 +251,22 @@ export class WorkspaceManager implements WorkspaceLifecycle {
 
     const warnings = describeSourceState(repository, baseCommit);
     await mkdir(this.root, { recursive: true });
-    await this.#git.run(
-      [
-        '-c',
-        `core.hooksPath=${devNull}`,
-        'worktree',
-        'add',
-        '-b',
-        branch,
-        worktreePath,
-        baseCommit,
-      ],
-      {
-        cwd: repository.root,
-      },
-    );
+    if (!projectCheckout)
+      await this.#git.run(
+        [
+          '-c',
+          `core.hooksPath=${devNull}`,
+          'worktree',
+          'add',
+          '-b',
+          branch,
+          worktreePath,
+          baseCommit,
+        ],
+        {
+          cwd: repository.root,
+        },
+      );
 
     const timestamp = this.#now().toISOString();
     const workspace: WorkspaceRecord = {
@@ -222,6 +276,7 @@ export class WorkspaceManager implements WorkspaceLifecycle {
       repositoryRoot: repository.root,
       baseRef: options.base,
       baseCommit,
+      ...(projectCheckout && { projectCheckout: true }),
       status: 'active',
       ...(options.description !== undefined && { description: options.description }),
       warnings,
@@ -229,6 +284,14 @@ export class WorkspaceManager implements WorkspaceLifecycle {
       updatedAt: timestamp,
     };
     await this.#writeRecord(workspace);
+    if (projectCheckout) {
+      try {
+        await this.#git.switchToNewBranch(repository.root, branch, baseCommit);
+      } catch (error) {
+        await this.#update(workspace, { status: 'removed' });
+        throw error;
+      }
+    }
     return { workspace, warnings, repository };
   }
 
@@ -273,14 +336,30 @@ export class WorkspaceManager implements WorkspaceLifecycle {
   }
 
   async changes(taskId: string): Promise<ChangeSet> {
-    const workspace = await this.#requireLive(taskId);
-    return collectChanges(this.#git, workspace.path, workspace.baseCommit);
+    const { workspace, commit } = await this.#diffSource(taskId);
+    return collectChanges(this.#git, workspace.path, workspace.baseCommit, commit);
   }
 
   /** Unified diff of tracked changes since the base commit. */
   async diff(taskId: string): Promise<string> {
-    const workspace = await this.#requireLive(taskId);
-    return trackedDiff(this.#git, workspace.path, workspace.baseCommit);
+    const { workspace, commit } = await this.#diffSource(taskId);
+    return trackedDiff(this.#git, workspace.path, workspace.baseCommit, commit);
+  }
+
+  async #diffSource(taskId: string): Promise<{ workspace: WorkspaceRecord; commit?: string }> {
+    const workspace = await this.require(taskId);
+    if (workspace.status === 'removed' || !existsSync(workspace.path)) {
+      throw new WorkspaceError('NOT_FOUND', `Worktree of "${taskId}" no longer exists`);
+    }
+    if (workspace.projectCheckout) {
+      const info = await this.detect(workspace.path);
+      if (info.root === workspace.repositoryRoot && info.branch !== workspace.branch) {
+        const commit = await this.resolveBase(info.root, `refs/heads/${workspace.branch}`);
+        return { workspace, commit };
+      }
+    }
+    await this.#assertWorktree(workspace);
+    return { workspace };
   }
 
   /**
@@ -349,7 +428,11 @@ export class WorkspaceManager implements WorkspaceLifecycle {
     const changes = await this.changes(taskId);
     if (outcome !== 'succeeded')
       return { disposition: 'preserved-for-debugging', changes: changes.summary };
-    if (options.cleanup === 'remove-if-unchanged' && !changes.hasChanges) {
+    if (
+      !workspace.projectCheckout &&
+      options.cleanup === 'remove-if-unchanged' &&
+      !changes.hasChanges
+    ) {
       const { removed } = await this.remove(taskId);
       if (removed) return { disposition: 'removed', changes: changes.summary };
     }
@@ -368,6 +451,11 @@ export class WorkspaceManager implements WorkspaceLifecycle {
     const workspace = await this.require(taskId);
     if (workspace.status === 'removed')
       return { removed: false, reason: 'already-removed', workspace };
+    if (workspace.projectCheckout)
+      throw new WorkspaceError(
+        'INVALID_STATE',
+        'This workspace is the project checkout and cannot be removed by orch.ai',
+      );
     if (
       (workspace.status === 'failed' || workspace.status === 'canceled') &&
       options.includeFailed !== true
@@ -462,37 +550,47 @@ export class WorkspaceManager implements WorkspaceLifecycle {
     const strategy = options.strategy ?? 'ff-only';
     const checkedOutAt = await this.#worktreeWithBranch(root, target);
     if (checkedOutAt !== undefined) {
-      const status = await readStatus(this.#git, checkedOutAt);
-      const info = await this.detect(checkedOutAt);
-      if (
-        status.staged.length + status.unstaged.length + status.conflicted.length > 0 ||
-        info.operationInProgress
-      ) {
-        throw new WorkspaceError(
-          'TARGET_DIRTY',
-          `"${target}" is checked out at ${checkedOutAt} with uncommitted changes or an operation in progress; commit or finish them first`,
-        );
-      }
-      const args =
-        strategy === 'ff-only'
-          ? ['merge', '--ff-only', '--', workspace.branch]
-          : ['merge', '--no-ff', '--no-edit', '--', workspace.branch];
-      const result = await this.#git.run(args, { cwd: checkedOutAt, allowFailure: true });
-      if (result.exitCode !== 0) {
-        const after = await this.detect(checkedOutAt);
-        if (after.operationInProgress === 'merge') {
-          const conflicts = after.status.conflicted;
-          await this.#git.run(['merge', '--abort'], { cwd: checkedOutAt });
-          return { merged: false, reason: 'conflict', conflicts, workspace };
-        }
-        if (strategy === 'ff-only') {
+      const conflict = await this.#withCheckoutLease(checkedOutAt, async () => {
+        const status = await readStatus(this.#git, checkedOutAt);
+        const info = await this.detect(checkedOutAt);
+        if (info.branch !== target) {
           throw new WorkspaceError(
-            'NOT_FAST_FORWARD',
-            `"${target}" cannot be fast-forwarded to ${workspace.branch}`,
+            'WORKTREE_MISMATCH',
+            `Branch ${target} is no longer checked out at ${checkedOutAt}`,
           );
         }
-        throw new WorkspaceError('INVALID_STATE', `git merge failed: ${result.stderr.trim()}`);
-      }
+        if (
+          status.staged.length + status.unstaged.length + status.conflicted.length > 0 ||
+          info.operationInProgress
+        ) {
+          throw new WorkspaceError(
+            'TARGET_DIRTY',
+            `"${target}" is checked out at ${checkedOutAt} with uncommitted changes or an operation in progress; commit or finish them first`,
+          );
+        }
+        const args =
+          strategy === 'ff-only'
+            ? ['merge', '--ff-only', '--', workspace.branch]
+            : ['merge', '--no-ff', '--no-edit', '--', workspace.branch];
+        const result = await this.#git.run(args, { cwd: checkedOutAt, allowFailure: true });
+        if (result.exitCode !== 0) {
+          const after = await this.detect(checkedOutAt);
+          if (after.operationInProgress === 'merge') {
+            const conflicts = after.status.conflicted;
+            await this.#git.run(['merge', '--abort'], { cwd: checkedOutAt });
+            return conflicts;
+          }
+          if (strategy === 'ff-only') {
+            throw new WorkspaceError(
+              'NOT_FAST_FORWARD',
+              `"${target}" cannot be fast-forwarded to ${workspace.branch}`,
+            );
+          }
+          throw new WorkspaceError('INVALID_STATE', `git merge failed: ${result.stderr.trim()}`);
+        }
+        return undefined;
+      });
+      if (conflict) return { merged: false, reason: 'conflict', conflicts: conflict, workspace };
     } else {
       // Not checked out anywhere: only a fast-forward ref update is possible.
       if (strategy !== 'ff-only') {

@@ -147,6 +147,7 @@ export interface DevelopmentRunOptions {
   readonly models?: Partial<Record<FeatureRole, string>>;
   readonly maxCorrections?: number;
   readonly taskId?: string;
+  readonly projectCheckout?: boolean;
   /** Default `keep`: the branch is what you review and merge. */
   readonly cleanup?: WorkspaceCleanupPolicy;
   readonly signal?: AbortSignal;
@@ -240,6 +241,7 @@ export async function runDevelopmentWorkflow(
         base: options.base,
         description: options.title ?? options.requirements.slice(0, 40),
         cleanup: taskOptions.cleanup,
+        ...(options.projectCheckout && { projectCheckout: true }),
         ...(options.taskId !== undefined && { taskId: options.taskId }),
       },
       ...(options.approve && { approvals: options.approve }),

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { execFileSync } from 'node:child_process';
 import { realpath } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
@@ -40,102 +41,119 @@ describe('dashboard origin checks', () => {
 });
 
 describe('dashboard task and project integration', () => {
-  it('runs a feature through command approval, deferred review, resume, and completion', async () => {
-    const repo = await makeProject(createRepo);
-    const agent = agents({});
-    const localCli = cli(home(), repo.root, agent.providers);
-    const dashboard = new DashboardService(localCli.container);
-    const project = await dashboard.addProject(repo.root, 'Greeting service');
-    const changed = vi.fn();
-    const unsubscribe = dashboard.subscribe(changed);
-    try {
-      const row = await dashboard.start({
-        projectId: project.id,
-        title: 'Update greeting',
-        requirements: 'Make greet greet Ada with punctuation.',
-        workflow: 'feature',
-        settings: { agents: { implementer: 'codex' }, models: { implementer: 'custom-model' } },
-      });
-      const auth = await vi.waitFor(
-        async () => {
-          const detail = await dashboard.detail(row.taskId);
-          expect(detail.decision?.kind).toBe('validation');
-          return detail.decision;
-        },
-        { timeout: 5000 },
-      );
-      expect(auth?.commands?.[0]?.id).toBe('unit');
-      expect(agent.calls).toHaveLength(0);
-      expect(() => {
-        dashboard.decide(row.taskId, 'stale-request', 'approve');
-      }).toThrow('no longer pending');
-      dashboard.decide(row.taskId, auth?.id ?? '', 'approve');
-      const final = await vi.waitFor(
-        async () => {
-          const detail = await dashboard.detail(row.taskId);
-          expect(detail.decision?.kind).toBe('workflow');
-          expect(detail.task?.validation?.passed).toBe(true);
-          expect(detail.task?.review?.verdict).toBe('approve');
-          return detail.decision;
-        },
-        { timeout: 8000 },
-      );
-      const { diff } = await dashboard.diff(row.taskId);
-      expect(diff).toContain('src/greet.mjs');
-      dashboard.decide(row.taskId, final?.id ?? '', 'defer');
-      await vi.waitFor(
-        async () => {
-          const detail = await dashboard.detail(row.taskId);
-          expect(detail.row.activity).toBe('awaiting-approval');
-          expect(detail.decision).toBeNull();
-        },
-        { timeout: 5000 },
-      );
-      await dashboard.resume(row.taskId);
-      const continued = await vi.waitFor(
-        async () => {
-          const detail = await dashboard.detail(row.taskId);
-          expect(detail.decision?.kind).toBe('workflow');
-          return detail.decision;
-        },
-        { timeout: 6000 },
-      );
-      expect(continued?.id).not.toBe(final?.id);
-      dashboard.decide(row.taskId, continued?.id ?? '', 'approve');
-      await vi.waitFor(
-        async () => {
-          expect((await dashboard.detail(row.taskId)).row.status).toBe('succeeded');
-          expect((await dashboard.overview(project.id)).metrics.passed).toBe(1);
-        },
-        { timeout: 6000 },
-      );
-      expect((await dashboard.overview(project.id)).metrics).toMatchObject({
-        runs: 1,
-        passed: 1,
-        agentAttempts: 3,
-      });
-      expect((await dashboard.detail(row.taskId)).logs.some((line) => line.text === 'Done.')).toBe(
-        true,
-      );
-      expect((await dashboard.archives(row.taskId)).map((archive) => archive.stepId)).toContain(
-        'validate',
-      );
-      expect(agent.calls.find(({ role }) => role === 'implementer')?.request.model).toBe(
-        'custom-model',
-      );
-      expect((await dashboard.detail(row.taskId)).stages).toContainEqual({
-        id: 'final-approval',
-        kind: 'approval',
-      });
-      expect(changed).toHaveBeenCalledWith(row.taskId);
-      const cliStatus = await localCli.run(['status', '--json']);
-      expect(cliStatus.out).toContain(row.taskId);
-      expect(await repo.sh(['status', '--porcelain'])).toBe('');
-    } finally {
-      unsubscribe();
-      await dashboard.stop();
-    }
-  }, 24_000);
+  it.each([false, true])(
+    'runs a feature through approval and resume (project checkout: %s)',
+    async (projectCheckout) => {
+      const repo = await makeProject(createRepo);
+      const agent = agents({});
+      const localCli = cli(home(), repo.root, agent.providers);
+      const dashboard = new DashboardService(localCli.container);
+      const project = await dashboard.addProject(repo.root, 'Greeting service');
+      const changed = vi.fn();
+      const unsubscribe = dashboard.subscribe(changed);
+      try {
+        const row = await dashboard.start({
+          projectId: project.id,
+          title: 'Update greeting',
+          requirements: 'Make greet greet Ada with punctuation.',
+          workflow: 'feature',
+          projectCheckout,
+          settings: { agents: { implementer: 'codex' }, models: { implementer: 'custom-model' } },
+        });
+        const auth = await vi.waitFor(
+          async () => {
+            const detail = await dashboard.detail(row.taskId);
+            expect(detail.decision?.kind).toBe('validation');
+            return detail.decision;
+          },
+          { timeout: 5000 },
+        );
+        expect(auth?.commands?.[0]?.id).toBe('unit');
+        expect(agent.calls).toHaveLength(0);
+        expect(() => {
+          dashboard.decide(row.taskId, 'stale-request', 'approve');
+        }).toThrow('no longer pending');
+        dashboard.decide(row.taskId, auth?.id ?? '', 'approve');
+        const final = await vi.waitFor(
+          async () => {
+            const detail = await dashboard.detail(row.taskId);
+            expect(detail.decision?.kind).toBe('workflow');
+            expect(detail.task?.validation?.passed).toBe(true);
+            expect(detail.task?.review?.verdict).toBe('approve');
+            return detail.decision;
+          },
+          { timeout: 8000 },
+        );
+        const { diff } = await dashboard.diff(row.taskId);
+        expect(diff).toContain('src/greet.mjs');
+        if (projectCheckout) {
+          expect(await repo.sh(['branch', '--show-current'])).toBe(`harness/${row.taskId}`);
+          expect((await dashboard.detail(row.taskId)).task?.workspace?.path).toBe(repo.root);
+          await expect(
+            repo.manager().withProjectCheckout(repo.root, () => Promise.resolve()),
+          ).rejects.toThrow('Another orch.ai operation');
+        }
+        dashboard.decide(row.taskId, final?.id ?? '', 'defer');
+        await vi.waitFor(
+          async () => {
+            const detail = await dashboard.detail(row.taskId);
+            expect(detail.row.activity).toBe('awaiting-approval');
+            expect(detail.decision).toBeNull();
+          },
+          { timeout: 5000 },
+        );
+        await dashboard.resume(row.taskId);
+        const continued = await vi.waitFor(
+          async () => {
+            const detail = await dashboard.detail(row.taskId);
+            expect(detail.decision?.kind).toBe('workflow');
+            return detail.decision;
+          },
+          { timeout: 6000 },
+        );
+        expect(continued?.id).not.toBe(final?.id);
+        dashboard.decide(row.taskId, continued?.id ?? '', 'approve');
+        await vi.waitFor(
+          async () => {
+            expect((await dashboard.detail(row.taskId)).row.status).toBe('succeeded');
+            expect((await dashboard.overview(project.id)).metrics.passed).toBe(1);
+          },
+          { timeout: 6000 },
+        );
+        expect((await dashboard.overview(project.id)).metrics).toMatchObject({
+          runs: 1,
+          passed: 1,
+          agentAttempts: 3,
+        });
+        expect(
+          (await dashboard.detail(row.taskId)).logs.some((line) => line.text === 'Done.'),
+        ).toBe(true);
+        expect((await dashboard.archives(row.taskId)).map((archive) => archive.stepId)).toContain(
+          'validate',
+        );
+        expect(agent.calls.find(({ role }) => role === 'implementer')?.request.model).toBe(
+          'custom-model',
+        );
+        expect((await dashboard.detail(row.taskId)).stages).toContainEqual({
+          id: 'final-approval',
+          kind: 'approval',
+        });
+        expect(changed).toHaveBeenCalledWith(row.taskId);
+        const cliStatus = await localCli.run(['status', '--json']);
+        expect(cliStatus.out).toContain(row.taskId);
+        expect(await repo.sh(['status', '--porcelain'])).toBe('');
+        if (projectCheckout) {
+          expect(await repo.sh(['branch', '--show-current'])).toBe(`harness/${row.taskId}`);
+          execFileSync('git', ['switch', '--quiet', 'main'], { cwd: repo.root });
+          expect((await dashboard.diff(row.taskId)).diff).toBe(diff);
+        }
+      } finally {
+        unsubscribe();
+        await dashboard.stop();
+      }
+    },
+    24_000,
+  );
 
   it('shows remaining context from each agent’s latest measured turn', async () => {
     const repo = await createRepo();

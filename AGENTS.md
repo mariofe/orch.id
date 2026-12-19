@@ -320,6 +320,9 @@ to its project. The project picker (`src/dashboard/directories.ts`) reads direct
 names only, never file contents. It searches the user's home folder breadth-first,
 with depth, directory, time and result limits. It skips hidden, dependency and media
 folders, follows no symbolic links, and never descends into a repository.
+The task hand-off (`src/dashboard/handoff.ts`) reads local Git state only and shows
+commands for the person to copy. The dashboard never runs pull, fetch, push or
+checkout, and never contacts a remote.
 `npm run dashboard` starts the local server.
 
 ### 7. Output conventions
@@ -418,11 +421,15 @@ and refs, objects and config are shared with the main repository.
 
 Rules. Keep them when changing this module:
 
-- **The user's checkout is read-only to us.** Never stash, reset, checkout, restore,
-  clean or switch in it. `GitClient` refuses those subcommands, plus `push`, `rebase`,
-  `gc`, `prune` and `filter-branch`, for every call; it also skips global options like
-  `-c` when finding the subcommand. Uncommitted user changes are reported as a warning
-  (`describeSourceState`) and are not included.
+- **Default to isolated worktrees.** Only explicit project-checkout mode may
+  create a new branch in the user's checkout. It requires a clean checkout with
+  no Git operation in progress and holds a lease in the Git directory for the
+  duration of execution. A resume must check the same branch under that lease.
+  Leave the branch checked out when the run stops. Never remove the project
+  checkout. The generic `GitClient` runner still refuses switch, checkout, stash,
+  reset, restore, clean, push, rebase, gc, prune and filter-branch. The dedicated
+  switch method creates a fresh branch with hooks disabled and protects ignored
+  files. Isolated runs warn about uncommitted changes they will leave behind.
 - **Explicit base.** `create` takes a base commit-ish, resolves it to a SHA once and
   records both. Option-like refs (`-…`) are rejected.
 - **Approval.** `remove` of a workspace with uncommitted changes, untracked files or

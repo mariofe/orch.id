@@ -1995,3 +1995,53 @@ meter::-webkit-meter-optimum-value {
 .cost-warning.icon-only {
   padding: 1px 3px;
 }
+
+/* Hand-off: commands for the person's own Git tools */
+.handoff {
+  margin-bottom: 16px;
+}
+.handoff-body {
+  display: grid;
+  gap: 10px;
+  padding: 0 17px 17px;
+}
+.handoff-body dd code {
+  word-break: break-all;
+}
+.handoff-commands {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+.handoff-commands li {
+  display: grid;
+  gap: 4px;
+}
+.handoff-label {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.handoff-command {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.handoff-command code {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  white-space: nowrap;
+  padding: 7px 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  background: var(--subtle);
+  border: 1px solid var(--line-soft);
+}
+.handoff-command .button {
+  flex: none;
+}
+.handoff-commands small {
+  color: var(--muted);
+}

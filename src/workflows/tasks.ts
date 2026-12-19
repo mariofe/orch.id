@@ -114,6 +114,7 @@ export interface StartTaskOptions extends TaskRunHooks {
   readonly requirements: string;
   readonly title?: string;
   readonly taskId?: string;
+  readonly projectCheckout?: boolean;
   readonly settings: ResolvedWorkflowSettings;
   /** `TaskRouter.route(...).stored`: stored with the task; sets its budget and fallbacks. */
   readonly routing?: StoredRouting;
@@ -197,8 +198,11 @@ export class TaskService {
     kind: DevelopmentKind,
     options: StartTaskOptions,
   ): Promise<WorkflowRunResult<FeatureResult | DevelopmentResult>> {
-    const base = options.base ?? 'HEAD';
     const { root } = await detectRepository(this.deps.git, options.repository);
+    const requestedBase = options.base ?? 'HEAD';
+    const base = options.projectCheckout
+      ? await this.deps.workspaces.resolveBase(root, requestedBase)
+      : requestedBase;
     const validationPlan = await this.prepareValidation({
       repository: root,
       base,
@@ -211,6 +215,7 @@ export class TaskService {
       repository: root,
       base,
       requirements: options.requirements,
+      ...(options.projectCheckout && { projectCheckout: true }),
       ...(options.title !== undefined && { title: options.title }),
       ...(validationPlan && { validationPlan }),
       validationSelection: { only: s.validation.only, failFast: s.validation.failFast },
@@ -238,6 +243,8 @@ export class TaskService {
         );
       }
       directory = workspace.path;
+      if (workspace.projectCheckout)
+        await this.#checkReviewCheckout(workspace.path, workspace.branch);
       base = options.base ?? workspace.baseCommit;
     }
     const baseCommit = await this.#resolve(directory, base);
@@ -473,6 +480,12 @@ export class TaskService {
       case 'review': {
         const state = await this.#runState(task);
         const input = state.input as { directory: string; baseCommit: string };
+        if (o.reviewTarget?.taskId) {
+          const target = await this.find(o.reviewTarget.taskId);
+          const checkout = await this.deps.workspaces.get(target.taskId);
+          if (checkout?.projectCheckout)
+            await this.#checkReviewCheckout(checkout.path, checkout.branch);
+        }
         return this.deps.engine.resume(
           this.#reviewWorkflow(o, o.repository, input.baseCommit),
           task.runId,
@@ -614,6 +627,16 @@ export class TaskService {
   #memory(): ProjectMemoryManager {
     if (!this.deps.memory) throw new HarnessError('CONFIGURATION_ERROR', 'No memory manager');
     return this.deps.memory;
+  }
+
+  async #checkReviewCheckout(directory: string, branch: string): Promise<void> {
+    const info = await detectRepository(this.deps.git, directory);
+    if (info.branch !== branch) {
+      throw new TaskError(
+        'NOT_A_WORKSPACE_TASK',
+        `Switch ${directory} to ${branch} before reviewing this task.`,
+      );
+    }
   }
 
   async #runState(task: FeatureTaskState): Promise<WorkflowRunState> {

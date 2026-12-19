@@ -75,6 +75,29 @@ describe('detectRepository', () => {
 });
 
 describe('WorkspaceManager.create', () => {
+  it('leaves a dirty project checkout and its branch untouched', async () => {
+    const repo = await createRepo();
+    const manager = repo.manager();
+    await repo.write('README.md', 'local edit\n');
+    const before = await userState(repo, ['README.md']);
+    await expect(
+      manager.withProjectCheckout(repo.root, (create) =>
+        create({ repository: repo.root, base: 'HEAD', taskId: 'dirty-project' }),
+      ),
+    ).rejects.toThrow('must be clean');
+    expect(await userState(repo, ['README.md'])).toEqual(before);
+    expect(await manager.get('dirty-project')).toBeUndefined();
+  });
+
+  it('requires the original task branch to resume using the project checkout', async () => {
+    const repo = await createRepo();
+    const work = vi.fn(() => Promise.resolve());
+    await expect(
+      repo.manager().withProjectCheckout(repo.root, work, 'harness/paused-task'),
+    ).rejects.toThrow('harness/paused-task');
+    expect(work).not.toHaveBeenCalled();
+  });
+
   it('creates a branch and worktree at the explicit base commit', async () => {
     const repo = await createRepo();
     const first = await repo.sh(['rev-parse', 'HEAD']);

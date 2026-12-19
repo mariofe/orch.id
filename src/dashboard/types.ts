@@ -26,6 +26,7 @@ export interface TaskRequest {
   requirements: string;
   workflow: WorkflowKind | 'auto';
   base?: string | undefined;
+  projectCheckout?: boolean | undefined;
   settings: {
     agents?: Partial<Record<string, string>> | undefined;
     models?: Partial<Record<string, string>> | undefined;
@@ -120,6 +121,33 @@ export interface MemoryProposal {
 }
 
 export type { ArchivedOutput, BenchmarkReport, LoadedMemory, ProjectCheck, WorkflowKind };
+/** A task branch's local Git state, for continuing in the person's own tools. */
+export interface TaskHandoff {
+  branch: string;
+  branchExists: boolean;
+  worktreePath: string;
+  worktreeExists: boolean;
+  repositoryRoot: string;
+  baseCommit: string;
+  /** The task ran in the project checkout, on a new branch, instead of a worktree. */
+  projectCheckout: boolean;
+  status: 'active' | 'succeeded' | 'failed' | 'canceled' | 'merged' | 'removed';
+  mergedInto: string | null;
+  /** Commits on the branch since the base; null when the branch is gone. */
+  commitsAhead: number | null;
+  /** Changed or untracked files in the worktree that are not committed. */
+  uncommittedFiles: number | null;
+  /** Names of configured remotes (read from config, never contacted). */
+  remotes: string[];
+  upstream: string | null;
+  /** The branch checked out in the project's own checkout. */
+  checkedOutBranch: string | null;
+  /** False when the worktree has something other than the task branch checked out (e.g. detached). */
+  worktreeOnBranch: boolean;
+  /** The checked-out branch is a task branch (from project-checkout mode), not the person's own. */
+  checkedOutIsTask: boolean;
+}
+
 export interface TaskDiff {
   changes: {
     files: readonly (Pick<FileChange, 'path' | 'additions' | 'deletions'> & { status: string })[];

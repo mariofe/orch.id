@@ -7,6 +7,7 @@ import type {
   LogLine,
   TaskDetail,
   TaskDiff,
+  TaskHandoff,
 } from '../src/dashboard/types.js';
 import { ContextLeft } from './agent-context.js';
 import { rowStatus, workflowLabel } from './tasks.js';
@@ -25,6 +26,7 @@ import {
   useResource,
 } from './ui.js';
 import { CostBreakdown, CostRows } from './costs.js';
+import { Handoff } from './handoff.js';
 
 const STAGE_NAMES: Record<string, string> = {
   'final-approval': 'Approval',
@@ -605,6 +607,10 @@ function DiffView({ id, detail }: { id: string; detail: TaskDetail }) {
     enabled ? `/tasks/${encodeURIComponent(id)}/diff` : null,
     refresh,
   );
+  const handoff = useResource<TaskHandoff>(
+    detail.task?.workspace != null ? `/tasks/${encodeURIComponent(id)}/handoff` : null,
+    refresh,
+  );
   if (!enabled)
     return (
       <section className="card">
@@ -614,84 +620,87 @@ function DiffView({ id, detail }: { id: string; detail: TaskDetail }) {
       </section>
     );
   return (
-    <section className="card">
-      <div className="section-heading">
-        <div>
-          <h2>Changes against base</h2>
-          <p>
-            {diff?.data ? (
-              <>
-                {diff.data.changes.summary.filesChanged}{' '}
-                {diff.data.changes.summary.filesChanged === 1 ? 'file' : 'files'}{' '}
-                <span className="positive">+{diff.data.changes.summary.additions}</span>{' '}
-                <span className="negative">−{diff.data.changes.summary.deletions}</span>
-              </>
-            ) : (
-              'Inspect the task branch and worktree.'
-            )}
-          </p>
-        </div>
-        <div className="action-group">
-          <button
-            type="button"
-            className="button"
-            onClick={() => {
-              setRefresh((value) => value + 1);
-            }}
-          >
-            <Icon name="refresh" size={15} /> Refresh
-          </button>
-          {diff?.data?.diff && (
+    <>
+      {handoff?.data && <Handoff handoff={handoff.data} />}
+      <section className="card">
+        <div className="section-heading">
+          <div>
+            <h2>Changes against base</h2>
+            <p>
+              {diff?.data ? (
+                <>
+                  {diff.data.changes.summary.filesChanged}{' '}
+                  {diff.data.changes.summary.filesChanged === 1 ? 'file' : 'files'}{' '}
+                  <span className="positive">+{diff.data.changes.summary.additions}</span>{' '}
+                  <span className="negative">−{diff.data.changes.summary.deletions}</span>
+                </>
+              ) : (
+                'Inspect the task branch and worktree.'
+              )}
+            </p>
+          </div>
+          <div className="action-group">
             <button
-              className="button"
               type="button"
+              className="button"
               onClick={() => {
-                const patch = diff.data?.diff ?? '';
-                void navigator.clipboard.writeText(patch).then(
-                  () => {
-                    setCopied(true);
-                  },
-                  () => {
-                    setCopied(false);
-                  },
-                );
+                setRefresh((value) => value + 1);
               }}
             >
-              <Icon name="copy" size={15} /> {copied ? 'Copied' : 'Copy patch'}
+              <Icon name="refresh" size={15} /> Refresh
             </button>
-          )}
+            {diff?.data?.diff && (
+              <button
+                className="button"
+                type="button"
+                onClick={() => {
+                  const patch = diff.data?.diff ?? '';
+                  void navigator.clipboard.writeText(patch).then(
+                    () => {
+                      setCopied(true);
+                    },
+                    () => {
+                      setCopied(false);
+                    },
+                  );
+                }}
+              >
+                <Icon name="copy" size={15} /> {copied ? 'Copied' : 'Copy patch'}
+              </button>
+            )}
+          </div>
         </div>
-      </div>
-      {diff?.error && <Notice>{diff.error}</Notice>}
-      {diff?.data && (
-        <>
-          {diff.data.changes.files.length > 0 && (
-            <div className="changed-files">
-              {diff.data.changes.files.map((file) => (
-                <div key={file.path}>
-                  <Icon name="file" size={14} />
-                  <code>{file.path}</code>
-                  <span>{file.status}</span>
-                </div>
-              ))}
-            </div>
-          )}
-          {diff.data.truncated && (
-            <Notice tone="info">
-              This patch is truncated. Use the CLI or Git to view the full diff.
-            </Notice>
-          )}
-          {diff.data.diff ? (
-            <Patch text={diff.data.diff} />
-          ) : (
-            <Empty icon="branch" title="No tracked diff">
-              <p>Untracked files appear in the file list.</p>
-            </Empty>
-          )}
-        </>
-      )}
-      {!diff && <Empty icon="clock" title="Loading diff" />}
-    </section>
+        {diff?.error && <Notice>{diff.error}</Notice>}
+        {diff?.data && (
+          <>
+            {diff.data.changes.files.length > 0 && (
+              <div className="changed-files">
+                {diff.data.changes.files.map((file) => (
+                  <div key={file.path}>
+                    <Icon name="file" size={14} />
+                    <code>{file.path}</code>
+                    <span>{file.status}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {diff.data.truncated && (
+              <Notice tone="info">
+                This patch is truncated. Use the CLI or Git to view the full diff.
+              </Notice>
+            )}
+            {diff.data.diff ? (
+              <Patch text={diff.data.diff} />
+            ) : (
+              <Empty icon="branch" title="No tracked diff">
+                <p>Untracked files appear in the file list.</p>
+              </Empty>
+            )}
+          </>
+        )}
+        {!diff && <Empty icon="clock" title="Loading diff" />}
+      </section>
+    </>
   );
 }
 

@@ -61,14 +61,17 @@ export async function collectChanges(
   git: GitClient,
   worktree: string,
   baseCommit: string,
+  commit?: string,
 ): Promise<ChangeSet> {
   const diffArgs = ['diff', '--no-ext-diff', '--no-textconv', '-M', '-z'];
+  const refs = [baseCommit, ...(commit ? [commit] : []), '--'];
+  const head = commit ?? 'HEAD';
   const [nameStatus, numstat, headCommit, aheadText, status] = await Promise.all([
-    git.output([...diffArgs, '--name-status', baseCommit, '--'], worktree),
-    git.output([...diffArgs, '--numstat', baseCommit, '--'], worktree),
-    git.output(['rev-parse', 'HEAD'], worktree),
-    git.output(['rev-list', '--count', `${baseCommit}..HEAD`], worktree),
-    readStatus(git, worktree),
+    git.output([...diffArgs, '--name-status', ...refs], worktree),
+    git.output([...diffArgs, '--numstat', ...refs], worktree),
+    git.output(['rev-parse', head], worktree),
+    git.output(['rev-list', '--count', `${baseCommit}..${head}`], worktree),
+    commit ? undefined : readStatus(git, worktree),
   ]);
 
   const counts = parseNumstat(numstat);
@@ -82,7 +85,7 @@ export async function collectChanges(
     };
   });
 
-  const untracked = [...status.untracked].sort();
+  const untracked = [...(status?.untracked ?? [])].sort();
   for (const file of untracked) {
     files.push({ path: file, status: 'untracked', ...(await countUntracked(worktree, file)) });
   }
@@ -97,7 +100,7 @@ export async function collectChanges(
     untrackedFiles: untracked.length,
     binaryFiles: files.filter((f) => f.binary).length,
     commitsAhead,
-    uncommitted: status.dirty,
+    uncommitted: status?.dirty ?? false,
   };
   return {
     baseCommit,
@@ -114,8 +117,12 @@ export async function trackedDiff(
   git: GitClient,
   worktree: string,
   baseCommit: string,
+  commit?: string,
 ): Promise<string> {
-  return git.output(['diff', '--no-ext-diff', '--no-textconv', '-M', baseCommit, '--'], worktree);
+  return git.output(
+    ['diff', '--no-ext-diff', '--no-textconv', '-M', baseCommit, ...(commit ? [commit] : []), '--'],
+    worktree,
+  );
 }
 
 /** Parses `git diff -z --name-status`: `X\0path\0` or `R100\0old\0new\0`. */

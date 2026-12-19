@@ -109,6 +109,8 @@ export interface WorkflowWorkspaceOptions {
   readonly description?: string;
   /** Default `remove-if-unchanged`. Failed and canceled runs always keep theirs. */
   readonly cleanup?: WorkspaceCleanupPolicy;
+  /** Opt in to a new task branch checked out in the project directory. */
+  readonly projectCheckout?: boolean;
 }
 
 export interface WorkflowRunOptions {
@@ -201,19 +203,25 @@ export class WorkflowEngine {
           `Run "${runId}" already exists; use resume()`,
         );
       }
-      // A workspace that cannot be created is a setup error: it throws, and no run starts.
-      const workspace = options.workspace
-        ? await this.#createWorkspace(workflow, options)
-        : undefined;
-      const workingDirectory = workspace?.workspace.path ?? options.workingDirectory;
-      const run = new WorkflowRun(workflow, parsed.data, runId, providers, signal, {
-        ...this.#runDependencies(options, fingerprint),
-        ...(workingDirectory !== undefined && { workingDirectory }),
-        ...(workspace && {
-          workspace: { ...workspace, cleanup: options.workspace?.cleanup ?? 'remove-if-unchanged' },
-        }),
-      });
-      return run.execute();
+      const execute = async (create?: WorkspaceLifecycle['create']) => {
+        if (create) signal.throwIfAborted();
+        const workspace = await this.#createWorkspace(workflow, options, create);
+        const workingDirectory = workspace?.workspace.path ?? options.workingDirectory;
+        const run = new WorkflowRun(workflow, parsed.data, runId, providers, signal, {
+          ...this.#runDependencies(options, fingerprint),
+          ...(workingDirectory !== undefined && { workingDirectory }),
+          ...(workspace && {
+            workspace: {
+              ...workspace,
+              cleanup: options.workspace?.cleanup ?? 'remove-if-unchanged',
+            },
+          }),
+        });
+        return run.execute();
+      };
+      return options.workspace?.projectCheckout
+        ? this.#withProjectCheckout(options.workspace.repository, execute)
+        : execute();
     });
   }
 
@@ -291,22 +299,42 @@ export class WorkflowEngine {
       const lifecycle = this.options.workspaces;
       if (!lifecycle)
         throw new WorkflowError('CONFIGURATION_ERROR', 'The engine has no workspace manager');
-      const { taskId, branch, path: dir, repositoryRoot, baseCommit } = state.workspace;
+      const {
+        taskId,
+        branch,
+        path: dir,
+        repositoryRoot,
+        baseCommit,
+        projectCheckout,
+      } = state.workspace;
       workspace = {
-        workspace: { taskId, branch, path: dir, repositoryRoot, baseCommit },
+        workspace: {
+          taskId,
+          branch,
+          path: dir,
+          repositoryRoot,
+          baseCommit,
+          ...(projectCheckout && { projectCheckout }),
+        },
         warnings: state.workspace.warnings,
         lifecycle,
         cleanup: state.workspace.cleanup ?? 'remove-if-unchanged',
       };
     }
     return this.#activate(runId, options, (signal) => {
-      const run = new WorkflowRun(workflow, input.data, runId, providers, signal, {
-        ...this.#runDependencies(options, fingerprint),
-        ...(workingDirectory !== undefined && { workingDirectory }),
-        ...(workspace && { workspace }),
-        restore: state,
-      });
-      return run.execute();
+      const execute = () => {
+        const run = new WorkflowRun(workflow, input.data, runId, providers, signal, {
+          ...this.#runDependencies(options, fingerprint),
+          ...(workingDirectory !== undefined && { workingDirectory }),
+          ...(workspace && { workspace }),
+          restore: state,
+        });
+        return run.execute();
+      };
+      const checkout = workspace?.workspace;
+      return checkout?.projectCheckout
+        ? this.#withProjectCheckout(checkout.repositoryRoot, execute, checkout.branch)
+        : execute();
     });
   }
 
@@ -474,9 +502,25 @@ export class WorkflowEngine {
 
   #defaultStore: WorkflowRunStore | undefined;
 
+  #withProjectCheckout<T>(
+    repository: string,
+    work: (create: WorkspaceLifecycle['create']) => Promise<T>,
+    expectedBranch?: string,
+  ): Promise<T> {
+    const lifecycle = this.options.workspaces;
+    if (!lifecycle?.withProjectCheckout) {
+      throw new WorkflowError(
+        'CONFIGURATION_ERROR',
+        'The workspace manager does not support project checkouts',
+      );
+    }
+    return lifecycle.withProjectCheckout(repository, work, expectedBranch);
+  }
+
   async #createWorkspace(
     workflow: WorkflowDefinition<unknown, unknown>,
     options: WorkflowRunOptions,
+    create?: WorkspaceLifecycle['create'],
   ): Promise<
     | { workspace: RunWorkspace; warnings: readonly string[]; lifecycle: WorkspaceLifecycle }
     | undefined
@@ -487,18 +531,33 @@ export class WorkflowEngine {
       throw new WorkflowError('CONFIGURATION_ERROR', 'The engine has no workspace manager');
     }
     const { repository, base, taskId, description } = options.workspace;
-    const created = await lifecycle.create({
+    const request = {
       repository,
       base,
       description: description ?? workflow.id,
       ...(taskId !== undefined && { taskId }),
-    });
-    const { taskId: id, branch, path: dir, repositoryRoot, baseCommit } = created.workspace;
+    };
+    const created = await (create ? create(request) : lifecycle.create(request));
+    const {
+      taskId: id,
+      branch,
+      path: dir,
+      repositoryRoot,
+      baseCommit,
+      projectCheckout,
+    } = created.workspace;
     for (const warning of created.warnings) {
       this.options.logger?.warn(warning, { taskId: id });
     }
     return {
-      workspace: { taskId: id, branch, path: dir, repositoryRoot, baseCommit },
+      workspace: {
+        taskId: id,
+        branch,
+        path: dir,
+        repositoryRoot,
+        baseCommit,
+        ...(projectCheckout && { projectCheckout }),
+      },
       warnings: [...created.warnings],
       lifecycle,
     };

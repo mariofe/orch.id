@@ -18,6 +18,7 @@ import { loadResults, RESULTS_FILE } from '../evaluation/results.js';
 import { PricingTable } from '../costs/pricing.js';
 import { runCostReport } from '../costs/report.js';
 import { budgetUsage } from '../orchestration/budget.js';
+import { readHandoff } from './handoff.js';
 import type { WorkflowEvent } from '../orchestration/events.js';
 import { isTerminal } from '../orchestration/state-machine.js';
 import { FileRecordStore } from '../persistence/record-store.js';
@@ -48,6 +49,7 @@ import type {
   Project,
   TaskDetail,
   TaskDiff,
+  TaskHandoff,
   TaskRequest,
   TaskRow,
 } from './types.js';
@@ -434,7 +436,10 @@ export class DashboardService {
         ...(input.title && { title: input.title }),
       };
       if (decision.workflow === 'architect') return this.container.taskService.architect(options);
-      return this.container.taskService.start(decision.workflow, options);
+      return this.container.taskService.start(decision.workflow, {
+        ...options,
+        ...(input.projectCheckout && { projectCheckout: true }),
+      });
     });
     return job.row;
   }
@@ -760,6 +765,18 @@ export class DashboardService {
       diff: this.safeText(diff).slice(0, MAX_DIFF_CHARS),
       truncated: diff.length > MAX_DIFF_CHARS,
     };
+  }
+
+  /** Local Git state of the task's branch; reads only, never contacts a remote. */
+  async handoff(id: string): Promise<TaskHandoff> {
+    const { task } = await this.#storedTask(id);
+    const workspace = task.workspace && (await this.container.workspaces.get(task.taskId));
+    if (!workspace) throw new DashboardError(409, 'This task has no branch to hand off');
+    return readHandoff(
+      this.container.git,
+      workspace,
+      this.container.config.workspaces.branchPrefix,
+    );
   }
 
   async memory(id: string) {

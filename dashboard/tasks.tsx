@@ -352,6 +352,7 @@ export function NewTask({
       workflow: kind,
       ...(title && { title }),
       ...(base && { base }),
+      ...(form.get('projectCheckout') === 'on' && { projectCheckout: true }),
       settings: { agents: keep(agents), models: keep(models) },
     };
     setBusy(true);
@@ -415,6 +416,15 @@ export function NewTask({
             placeholder="Describe the change or question. Include what a successful result should do."
           />
         </label>
+        {(kind === 'auto' || kind === 'quick' || kind === 'fix' || kind === 'feature') && (
+          <label className="checkbox">
+            <input type="checkbox" name="projectCheckout" />
+            <span>
+              Edit on a task branch in the project folder
+              <small> Requires a clean checkout. The task branch stays checked out.</small>
+            </span>
+          </label>
+        )}
         <details className="advanced">
           <summary>
             <Icon name="settings" size={16} /> Agent, model, and base settings
