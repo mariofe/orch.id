@@ -91,6 +91,38 @@ describe('ClaudeCodeProvider.run', () => {
     expect(events.some((e) => e.type === 'text' && e.text === 'subagent chatter')).toBe(false);
   });
 
+  it('reports the active Claude model’s context window alongside normalized usage', async () => {
+    const { provider } = setup(() => ({
+      stdout: [
+        JSON.stringify({
+          type: 'system',
+          subtype: 'init',
+          session_id: SESSION,
+          model: 'main-model',
+        }),
+        JSON.stringify({
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          result: 'done',
+          usage: { input_tokens: 15, cache_read_input_tokens: 20, output_tokens: 4 },
+          modelUsage: {
+            'other-model': { contextWindow: 50_000 },
+            'main-model': { contextWindow: 200_000 },
+          },
+        }),
+      ].join('\n'),
+    }));
+    const events: AgentExecutionEvent[] = [];
+    const result = await run(provider, {}, events);
+    expect(result.usage).toMatchObject({
+      inputTokens: 35,
+      outputTokens: 4,
+      contextWindowTokens: 200_000,
+    });
+    expect(events).toContainEqual(expect.objectContaining({ type: 'usage', usage: result.usage }));
+  });
+
   it('resumes sessions with --resume', async () => {
     const { provider, runner } = setup(() => ({
       stdout: fixture('claude-code/success-structured.jsonl'),

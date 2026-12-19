@@ -123,7 +123,12 @@ describe('FallbackAgentProvider', () => {
     const { provider, cooldowns } = setup(a, b);
     const response = await executeAgent(provider, { prompt: 'p', workingDirectory: cwd });
     expect(response.error?.code).toBe('RATE_LIMITED');
-    expect(response.usage).toEqual({ inputTokens: 6, outputTokens: 2, costUsd: 0.02 });
+    expect(response.usage).toEqual({
+      inputTokens: 6,
+      outputTokens: 2,
+      costUsd: 0.02,
+      contextUsedTokens: 4,
+    });
     expect((await cooldowns.list()).map((c) => c.providerId)).toEqual(['alpha', 'beta']);
   });
 

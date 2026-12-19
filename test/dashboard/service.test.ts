@@ -1,0 +1,272 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import { acceptDashboardRequest } from '../../src/dashboard/http.js';
+import { MockAgentProvider } from '../../src/providers/mock/mock-provider.js';
+import { DashboardService } from '../../src/dashboard/service.js';
+import { agents, cli, makeProject, useHarnessHomes } from '../cli/harness.js';
+import { useGitSandbox } from '../workspace/git-repo.js';
+
+const { createRepo } = useGitSandbox();
+const home = useHarnessHomes();
+
+describe('dashboard origin checks', () => {
+  const local = { host: '127.0.0.1:4173' };
+  const mutation = { ...local, origin: 'http://127.0.0.1:4173', 'x-harness-dashboard': '1' };
+
+  it('restricts browser reads and mutations to the loopback origin', () => {
+    expect(acceptDashboardRequest({ method: 'GET', headers: local }, 4173)).toBe(true);
+    expect(acceptDashboardRequest({ method: 'POST', headers: mutation }, 4173)).toBe(true);
+    expect(acceptDashboardRequest({ method: 'POST', headers: local }, 4173)).toBe(false);
+    expect(
+      acceptDashboardRequest(
+        { method: 'POST', headers: { ...mutation, origin: 'https://other.invalid' } },
+        4173,
+      ),
+    ).toBe(false);
+    expect(
+      acceptDashboardRequest(
+        { method: 'GET', headers: { ...local, 'sec-fetch-site': 'cross-site' } },
+        4173,
+      ),
+    ).toBe(false);
+    expect(
+      acceptDashboardRequest({ method: 'GET', headers: { host: 'elsewhere.invalid:4173' } }, 4173),
+    ).toBe(false);
+  });
+});
+
+describe('dashboard task and project integration', () => {
+  it('runs a feature through command approval, deferred review, resume, and completion', async () => {
+    const repo = await makeProject(createRepo);
+    const agent = agents({});
+    const localCli = cli(home(), repo.root, agent.providers);
+    const dashboard = new DashboardService(localCli.container);
+    const project = await dashboard.addProject(repo.root, 'Greeting service');
+    const changed = vi.fn();
+    const unsubscribe = dashboard.subscribe(changed);
+    try {
+      const row = await dashboard.start({
+        projectId: project.id,
+        title: 'Update greeting',
+        requirements: 'Make greet greet Ada with punctuation.',
+        workflow: 'feature',
+        settings: { agents: { implementer: 'codex' }, models: { implementer: 'custom-model' } },
+      });
+      const auth = await vi.waitFor(
+        async () => {
+          const detail = await dashboard.detail(row.taskId);
+          expect(detail.decision?.kind).toBe('validation');
+          return detail.decision;
+        },
+        { timeout: 5000 },
+      );
+      expect(auth?.commands?.[0]?.id).toBe('unit');
+      expect(agent.calls).toHaveLength(0);
+      expect(() => {
+        dashboard.decide(row.taskId, 'stale-request', 'approve');
+      }).toThrow('no longer pending');
+      dashboard.decide(row.taskId, auth?.id ?? '', 'approve');
+      const final = await vi.waitFor(
+        async () => {
+          const detail = await dashboard.detail(row.taskId);
+          expect(detail.decision?.kind).toBe('workflow');
+          expect(detail.task?.validation?.passed).toBe(true);
+          expect(detail.task?.review?.verdict).toBe('approve');
+          return detail.decision;
+        },
+        { timeout: 8000 },
+      );
+      const { diff } = await dashboard.diff(row.taskId);
+      expect(diff).toContain('src/greet.mjs');
+      dashboard.decide(row.taskId, final?.id ?? '', 'defer');
+      await vi.waitFor(
+        async () => {
+          const detail = await dashboard.detail(row.taskId);
+          expect(detail.row.activity).toBe('awaiting-approval');
+          expect(detail.decision).toBeNull();
+        },
+        { timeout: 5000 },
+      );
+      await dashboard.resume(row.taskId);
+      const continued = await vi.waitFor(
+        async () => {
+          const detail = await dashboard.detail(row.taskId);
+          expect(detail.decision?.kind).toBe('workflow');
+          return detail.decision;
+        },
+        { timeout: 6000 },
+      );
+      expect(continued?.id).not.toBe(final?.id);
+      dashboard.decide(row.taskId, continued?.id ?? '', 'approve');
+      await vi.waitFor(
+        async () => {
+          expect((await dashboard.detail(row.taskId)).row.status).toBe('succeeded');
+          expect((await dashboard.overview(project.id)).metrics.passed).toBe(1);
+        },
+        { timeout: 6000 },
+      );
+      expect((await dashboard.overview(project.id)).metrics).toMatchObject({
+        runs: 1,
+        passed: 1,
+        agentAttempts: 3,
+      });
+      expect((await dashboard.detail(row.taskId)).logs.some((line) => line.text === 'Done.')).toBe(
+        true,
+      );
+      expect((await dashboard.archives(row.taskId)).map((archive) => archive.stepId)).toContain(
+        'validate',
+      );
+      expect(agent.calls.find(({ role }) => role === 'implementer')?.request.model).toBe(
+        'custom-model',
+      );
+      expect((await dashboard.detail(row.taskId)).stages).toContainEqual({
+        id: 'final-approval',
+        kind: 'approval',
+      });
+      expect(changed).toHaveBeenCalledWith(row.taskId);
+      const cliStatus = await localCli.run(['status', '--json']);
+      expect(cliStatus.out).toContain(row.taskId);
+      expect(await repo.sh(['status', '--porcelain'])).toBe('');
+    } finally {
+      unsubscribe();
+      await dashboard.stop();
+    }
+  }, 24_000);
+
+  it('shows remaining context from each agent’s latest measured turn', async () => {
+    const repo = await createRepo();
+    let turn = 0;
+    const codex = new MockAgentProvider({
+      id: 'codex',
+      replies: async (request) => {
+        turn += 1;
+        await repo.write('README.md', `# Turn ${turn}\n`, request.workingDirectory);
+        return {
+          output: 'Updated README',
+          usage: { inputTokens: 90 * turn, outputTokens: 10 * turn },
+        };
+      },
+    });
+    const claude = new MockAgentProvider({ id: 'claude-code', fallbackReply: { output: 'Done' } });
+    const dashboard = new DashboardService(
+      cli(home(), repo.root, [codex, claude], {
+        config: { context: { compaction: { contextWindows: { codex: 1000 } } } },
+      }).container,
+    );
+    try {
+      const project = await dashboard.addProject(repo.root);
+      expect((await dashboard.overview()).metrics.byProvider).toContainEqual(
+        expect.objectContaining({
+          id: 'codex',
+          context: { windowTokens: 1000, remainingTokens: null, measuredAt: null },
+        }),
+      );
+      for (const [index, left] of [900, 800].entries()) {
+        const row = await dashboard.start({
+          projectId: project.id,
+          workflow: 'quick',
+          requirements: `Update the README, task ${index + 1}.`,
+          settings: { agents: { implementer: 'codex' } },
+        });
+        await vi.waitFor(
+          async () => {
+            const detail = await dashboard.detail(row.taskId);
+            expect(detail.row.status).toBe('succeeded');
+            expect(detail.agents).toContainEqual(
+              expect.objectContaining({
+                id: 'codex',
+                context: expect.objectContaining({ windowTokens: 1000, remainingTokens: left }),
+              }),
+            );
+          },
+          { timeout: 5000 },
+        );
+      }
+      const { byProvider } = (await dashboard.overview(project.id)).metrics;
+      expect(byProvider).toContainEqual(
+        expect.objectContaining({
+          id: 'codex',
+          calls: 2,
+          tokens: 300,
+          context: expect.objectContaining({ remainingTokens: 800 }),
+        }),
+      );
+      expect(byProvider).toContainEqual(
+        expect.objectContaining({
+          id: 'claude-code',
+          context: { windowTokens: null, remainingTokens: null, measuredAt: null },
+        }),
+      );
+    } finally {
+      await dashboard.stop();
+    }
+  }, 15_000);
+
+  it('cancels a task waiting for validation approval before an agent runs', async () => {
+    const repo = await makeProject(createRepo);
+    const agent = agents({});
+    const dashboard = new DashboardService(cli(home(), repo.root, agent.providers).container);
+    try {
+      const project = await dashboard.addProject(repo.root);
+      const row = await dashboard.start({
+        projectId: project.id,
+        workflow: 'fix',
+        requirements: 'Fix the greeting.',
+        settings: {},
+      });
+      await vi.waitFor(
+        async () => {
+          expect((await dashboard.detail(row.taskId)).decision?.kind).toBe('validation');
+        },
+        { timeout: 5000 },
+      );
+      await dashboard.cancel(row.taskId);
+      await vi.waitFor(
+        async () => {
+          const detail = await dashboard.detail(row.taskId);
+          expect(detail.decision).toBeNull();
+          expect(detail.row.status).toBe('canceled');
+        },
+        { timeout: 5000 },
+      );
+      expect(agent.calls).toHaveLength(0);
+      expect(await repo.sh(['status', '--porcelain'])).toBe('');
+    } finally {
+      await dashboard.stop();
+    }
+  });
+
+  it('binds a memory preview to its project and writes only on explicit approval', async () => {
+    const repo = await createRepo();
+    const other = await createRepo();
+    const dashboard = new DashboardService(cli(home(), repo.root, agents({}).providers).container);
+    const project = await dashboard.addProject(repo.root);
+    const unrelated = await dashboard.addProject(other.root);
+    const proposed = await dashboard.proposeMemory(project.id, {
+      summary: 'Document README conventions',
+      operations: [
+        {
+          op: 'add-entry',
+          section: 'conventions',
+          text: 'Keep setup steps in README.md.',
+          paths: ['README.md'],
+        },
+      ],
+    });
+    expect((await dashboard.memory(project.id)).memory.entries.conventions).toEqual([]);
+    await expect(dashboard.applyMemory(unrelated.id, proposed.update.id)).rejects.toThrow(
+      'Preview the edit again',
+    );
+    const { files } = await dashboard.applyMemory(project.id, proposed.update.id);
+    expect(files).toHaveLength(1);
+    expect(await repo.read(files[0] ?? '')).toBe(proposed.preview.files[0]?.after);
+    expect((await dashboard.memory(project.id)).memory.entries.conventions[0]?.text).toBe(
+      'Keep setup steps in README.md.',
+    );
+    await expect(dashboard.applyMemory(project.id, proposed.update.id)).rejects.toThrow(
+      'Preview the edit again',
+    );
+    await dashboard.removeProject(project.id);
+    expect((await dashboard.overview()).projects.map(({ id }) => id)).toEqual([unrelated.id]);
+  });
+});

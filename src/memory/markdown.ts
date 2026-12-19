@@ -25,7 +25,7 @@ import {
  * does not manage are kept verbatim.
  */
 export const MEMORY_DOCUMENT_NOTICE =
-  '<!-- Project memory for coding agents, maintained with codexclaude-harness. Change it through reviewed memory updates; hand edits are fine but must be approved again before agents treat them as reviewed. Keep the trailing "mem" markers. AGENTS.md and CLAUDE.md take precedence over this file; do not repeat them here. -->';
+  '<!-- Project memory for coding agents, maintained with orch.ai. Change it through reviewed memory updates; hand edits are fine but must be approved again before agents treat them as reviewed. Keep the trailing "mem" markers. AGENTS.md and CLAUDE.md take precedence over this file; do not repeat them here. -->';
 
 const MARKER = /\s*<!--\s*mem\b(.*?)-->\s*$/;
 const EMPTY = '_None recorded._';

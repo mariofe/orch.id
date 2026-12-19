@@ -8,6 +8,7 @@ import type {
   AgentProvider,
   AgentRunContext,
   ProviderHealth,
+  ProviderUsageWindow,
 } from '../../core/agent/provider.js';
 import type { AgentRequest } from '../../core/agent/request.js';
 import type { AgentResponse } from '../../core/agent/response.js';
@@ -24,6 +25,7 @@ import {
   wasAborted,
 } from '../shared/responses.js';
 import { assertNoBypassFlags } from '../shared/safety.js';
+import { readCodexUsageLimits } from './account-usage.js';
 import { buildCodexArgs, CODEX_EXEC_REQUIRED_FLAGS, CODEX_RESUME_REQUIRED_FLAGS } from './args.js';
 import { CodexEventParser } from './events.js';
 
@@ -183,6 +185,10 @@ export class CodexProvider implements AgentProvider {
       }
     }
     return { ...base, status: 'succeeded' };
+  }
+
+  readUsageLimits(signal?: AbortSignal): Promise<readonly ProviderUsageWindow[]> {
+    return readCodexUsageLimits(this.options.processRunner, this.#executable, signal);
   }
 
   async checkHealth(signal?: AbortSignal): Promise<ProviderHealth> {

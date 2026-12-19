@@ -1365,7 +1365,10 @@ class WorkflowRun<TInput, TOutput> {
         this.deps.workingDirectory !== undefined && {
           workingDirectory: this.deps.workingDirectory,
         }),
-      definition: { fingerprint: this.deps.fingerprint },
+      definition: {
+        fingerprint: this.deps.fingerprint,
+        steps: this.workflow.steps.map(({ id, kind }) => ({ id, kind })),
+      },
       ...(this.#resumePoint && { resumePoint: this.#resumePoint }),
       ...(this.#resumes.length > 0 && { resumes: [...this.#resumes] }),
       activeMs: this.#activeMs(),

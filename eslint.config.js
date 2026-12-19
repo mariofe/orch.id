@@ -7,7 +7,7 @@ import tseslint from 'typescript-eslint';
 
 export default defineConfig(
   {
-    ignores: ['dist/', 'coverage/', 'node_modules/', 'docs/spikes/'],
+    ignores: ['dist/', 'coverage/', 'node_modules/', 'docs/spikes/', 'dashboard/dist/'],
   },
   eslint.configs.recommended,
   tseslint.configs.strictTypeChecked,
@@ -35,6 +35,10 @@ export default defineConfig(
   {
     files: ['**/*.js'],
     extends: [tseslint.configs.disableTypeChecked],
+  },
+  {
+    files: ['dashboard/**/*.{ts,tsx}'],
+    languageOptions: { globals: globals.browser },
   },
   {
     files: ['test/**/*.ts'],

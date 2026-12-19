@@ -6,6 +6,7 @@ import type {
   AgentProvider,
   AgentRunContext,
   ProviderHealth,
+  ProviderUsageWindow,
 } from '../../core/agent/provider.js';
 import type { AgentRequest } from '../../core/agent/request.js';
 import type { AgentResponse } from '../../core/agent/response.js';
@@ -23,7 +24,8 @@ import {
 } from '../shared/responses.js';
 import { assertNoBypassFlags } from '../shared/safety.js';
 import { buildClaudeArgs, CLAUDE_REQUIRED_FLAGS } from './args.js';
-import { ClaudeStreamParser, normalizeClaudeUsage } from './stream.js';
+import { readClaudeUsageLimits } from './account-usage.js';
+import { ClaudeStreamParser } from './stream.js';
 
 export interface ClaudeCodeProviderOptions {
   readonly processRunner: ProcessRunner;
@@ -118,7 +120,7 @@ export class ClaudeCodeProvider implements AgentProvider {
     const base = responseBase(this.id, result, {
       output: final?.result ?? '',
       sessionId: parser.sessionId,
-      usage: final && normalizeClaudeUsage(final),
+      usage: parser.usage,
     });
 
     if (wasAborted(result, signal)) return abortedResponse(base, signal);
@@ -165,6 +167,10 @@ export class ClaudeCodeProvider implements AgentProvider {
       base,
       message || `Claude Code exited with code ${result.exitCode ?? 'unknown'}`,
     );
+  }
+
+  readUsageLimits(signal?: AbortSignal): Promise<readonly ProviderUsageWindow[]> {
+    return readClaudeUsageLimits(this.options.processRunner, this.#executable, signal);
   }
 
   async checkHealth(signal?: AbortSignal): Promise<ProviderHealth> {

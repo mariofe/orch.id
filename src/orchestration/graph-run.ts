@@ -43,7 +43,7 @@ export interface GraphRunDependencies {
 type ExecutableGraphOptions = TaskGraphOptions & { runId: string; signal: AbortSignal };
 type TaskResults = ReadonlyMap<string, GraphTaskResult>;
 type Stage = NonNullable<TaskGraphResult['error']>['stage'];
-const author = { name: 'Harness', email: 'harness@localhost' };
+const author = { name: 'orch.ai', email: 'harness@localhost' };
 
 export async function runTaskGraph(
   graph: TaskGraph,

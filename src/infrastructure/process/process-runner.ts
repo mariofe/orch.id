@@ -1,3 +1,5 @@
+import type { Readable } from 'node:stream';
+
 /**
  * Port for running external processes. Provider adapters depend on this
  * interface, never on execa directly, so they can be unit-tested with a fake.
@@ -9,8 +11,8 @@ export interface ProcessRequest {
   readonly cwd: string;
   /** Extra environment variables, merged over the parent environment. */
   readonly env?: Readonly<Record<string, string>>;
-  /** Data written to stdin; stdin is closed immediately when omitted. */
-  readonly input?: string;
+  /** Text or a stream written to stdin. Stdin is closed immediately when omitted. */
+  readonly input?: string | Readable;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
   /** Called for each stdout line as it arrives (without the newline). */

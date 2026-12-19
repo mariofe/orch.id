@@ -1,4 +1,4 @@
-# orcha-harness
+# orch.ai
 
 A reusable orchestration harness that drives external coding agents, initially the
 [Codex CLI](https://github.com/openai/codex) and
@@ -36,6 +36,48 @@ harness fix "The date picker shows yesterday for users east of UTC"
 Nothing is merged or pushed for you. Every code-changing task works in its own
 worktree and branch (`harness/<task>`); you inspect it with `harness diff` and merge
 it with Git yourself.
+
+## Local web dashboard
+
+From the harness checkout, install dependencies and start the dashboard:
+
+```sh
+npm install
+npm run dashboard -- --project .
+```
+
+Open [the dashboard](http://127.0.0.1:4173/). Omit `--project` to choose a
+repository in the browser, or pass a different checkout path. Use
+`--port 4180` to choose another loopback port and `--config /path/to/config.json`
+to use a particular harness configuration. The CLI continues to work independently.
+
+The browser uses the same providers, task checkpoints, worktrees, validation
+authorization, and memory review as the CLI. Select a workflow or let routing
+choose it, and override the agent or model per role when creating a task.
+Press `N` for a new task or `/` to search the queue. Open a task to follow its
+execution path, inspect logs, diffs, validation and review, or act on an
+approval. **Decide later** pauses an approval checkpoint so you can resume it.
+Live browser-run log lines are held by the dashboard process. Saved outputs
+and attempt history come from the harness store, including runs started by
+the CLI. Benchmarks compares saved results under `$HARNESS_HOME/benchmarks`
+(default `~/.codexclaude-harness/benchmarks`).
+
+The theme selector offers System, Light, and Dark and saves your choice in
+the browser. Usage and task details show estimated context tokens left per
+agent, based on the latest reported turn. Tool calls can inflate the turn
+total by processing the same input again. This metric describes context
+headroom. For an agent without a reported context window, set its model's
+window in `context.compaction.contextWindows` in harness config.
+
+In **Usage & performance → Provider commands**, click **/status** to check a
+provider’s CLI and sign-in, or **/usage** to read its account limits and reset
+times. Codex uses its local App Server. Claude Code runs its built-in usage
+screen in a temporary terminal, which requires Python 3 on macOS or Linux.
+
+The dashboard is a single-user local service bound to `127.0.0.1`. Its API
+checks the loopback host and origin, and browser writes require a same-origin
+request. Keep the port local. A shared deployment would need authentication
+and project-level authorization before exposing the API.
 
 ## Commands
 
@@ -257,7 +299,7 @@ and code decides what happens next:
 
 ```ts
 import { z } from 'zod';
-import { createContainer, defineWorkflow, END, loadConfig, stepsFor } from 'codexclaude-harness';
+import { createContainer, defineWorkflow, END, loadConfig, stepsFor } from 'orch.ai';
 
 const Input = z.object({ task: z.string() });
 const Review = z.object({ approved: z.boolean(), issues: z.array(z.string()) });
@@ -451,7 +493,7 @@ import {
   loadProjectConfig,
   runValidationCommands,
   validationReportOf,
-} from 'codexclaude-harness';
+} from 'orch.ai';
 
 const { git, validation, validationTrust } = container;
 const loaded = await loadProjectConfig({ directory: repo, ref: 'main', git });

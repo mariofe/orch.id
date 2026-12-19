@@ -6,7 +6,7 @@ decision, update the relevant section in the same change.
 
 ## What this project is
 
-`codexclaude-harness` is a reusable orchestration harness. It drives **external coding
+`orch.ai` is a reusable orchestration harness. It drives **external coding
 agents** (initially the Codex CLI and the Claude Code CLI) as subprocesses to automate
 software-development workflows (plan → implement → review, etc.) against **arbitrary
 target repositories**. It is not itself an LLM client: it does not call model APIs
@@ -290,6 +290,21 @@ cli ──► container ──► orchestration ──► workflows, context, pe
 - Tests: `test/cli/workflows.test.ts` drives the real program against real Git
   repositories with mock providers registered under the real ids
   (`createContainer(config, { providers, harnessHome })`).
+
+#### Local dashboard
+
+`dashboard/` is the React/Vite client and `src/dashboard/` is its Node HTTP
+adapter. Keep the CLI and dashboard independent. Reuse `TaskService`,
+`TaskRouter`, workspace, memory and evaluation APIs for orchestration and
+repository operations. SSE signals updates for dashboard jobs. Durable state
+and CLI task visibility come from the shared stores.
+
+Serve the production bundle and API on the same origin. Load the bundle at
+startup so it stays paired with the running API across rebuilds. The process binds only
+to IPv4 loopback. Keep the host, origin and browser mutation checks in place,
+and present the existing validation authorization and workflow approval
+requests before responding to them. Memory edits use a reviewed proposal bound
+to its project. `npm run dashboard` starts the local server.
 
 ### 7. Output conventions
 

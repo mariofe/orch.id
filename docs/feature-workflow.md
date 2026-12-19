@@ -68,12 +68,7 @@ Prerequisites:
   `.harness/config.json` (see the README).
 
 ```ts
-import {
-  createContainer,
-  loadConfig,
-  prepareFeatureValidation,
-  runFeatureWorkflow,
-} from 'codexclaude-harness';
+import { createContainer, loadConfig, prepareFeatureValidation, runFeatureWorkflow } from 'orch.ai';
 
 const container = createContainer(await loadConfig());
 const repository = '/path/to/repo';

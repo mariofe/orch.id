@@ -3,6 +3,7 @@
 
 # Build and test output
 /dist
+/dashboard/dist
 /coverage
 *.tsbuildinfo
 

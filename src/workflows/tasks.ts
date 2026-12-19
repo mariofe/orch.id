@@ -120,6 +120,9 @@ export interface StartTaskOptions extends TaskRunHooks {
 }
 
 export interface ReviewTaskOptions extends TaskRunHooks {
+  /** Caller-assigned id for the new review run. */
+  readonly runId?: string;
+  readonly title?: string;
   readonly repository: string;
   /** Review this task's branch (its worktree) instead of the repository. */
   readonly taskId?: string;
@@ -238,7 +241,7 @@ export class TaskService {
       base = options.base ?? workspace.baseCommit;
     }
     const baseCommit = await this.#resolve(directory, base);
-    const taskId = newTaskId('review');
+    const taskId = options.runId ?? newTaskId('review');
     const taskOptions: FeatureTaskOptions = {
       ...this.#baseOptions('review', root, baseCommit, options.settings, options.routing),
       reviewTarget: { taskId: options.taskId ?? null, base: options.base ?? null },
@@ -251,9 +254,10 @@ export class TaskService {
       {
         requirements: options.focus ?? 'Review these changes before they are merged.',
         title:
-          options.taskId !== undefined
+          options.title ??
+          (options.taskId !== undefined
             ? `Review of task ${options.taskId}`
-            : 'Review of local changes',
+            : 'Review of local changes'),
         directory,
         baseCommit,
       },

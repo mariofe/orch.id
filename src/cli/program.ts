@@ -63,7 +63,7 @@ the repository's .harness/config.json ("workflows"), then command-line flags.`;
 export function createProgram(deps: ProgramDependencies): Command {
   const program = new Command()
     .name('harness')
-    .description('Orchestrates external coding agents (Codex CLI, Claude Code CLI).')
+    .description('orch.ai orchestrates external coding agents (Codex CLI, Claude Code CLI).')
     .version(deps.version)
     .option('-c, --config <path>', 'path to harness config file')
     .showHelpAfterError()

@@ -45,6 +45,16 @@ export interface ProviderHealth {
   readonly problems: readonly string[];
 }
 
+export interface ProviderUsageWindow {
+  readonly bucket: string;
+  readonly remainingPercent: number;
+  readonly windowMinutes: number | null;
+  /** Unix epoch seconds, when supplied. */
+  readonly resetsAt: number | null;
+  /** Reset time rendered by a provider that reports a local time string. */
+  readonly resetLabel?: string;
+}
+
 export interface AgentRunContext {
   /**
    * Combined cancellation signal (caller signal + timeout). Providers must
@@ -73,4 +83,6 @@ export interface AgentProvider {
   run(request: AgentRequest, context: AgentRunContext): Promise<AgentResponse>;
   /** Checks installation, compatibility and authentication without spending tokens. */
   checkHealth?(signal?: AbortSignal): Promise<ProviderHealth>;
+  /** Account-level usage limits, when offered by the CLI without starting an agent. */
+  readUsageLimits?(signal?: AbortSignal): Promise<readonly ProviderUsageWindow[]>;
 }

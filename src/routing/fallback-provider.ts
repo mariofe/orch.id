@@ -252,5 +252,17 @@ function addUsage(a: TokenUsage | undefined, b: TokenUsage | undefined): TokenUs
 }
 
 function withUsage(response: AgentResponse, usage: TokenUsage | undefined): AgentResponse {
-  return usage ? { ...response, usage } : response;
+  if (!usage || usage === response.usage) return response;
+  const { contextWindowTokens: _priorWindow, ...total } = usage;
+  const last = response.usage;
+  return {
+    ...response,
+    usage: {
+      ...total,
+      contextUsedTokens: last ? last.inputTokens + last.outputTokens : null,
+      ...(last?.contextWindowTokens !== undefined && {
+        contextWindowTokens: last.contextWindowTokens,
+      }),
+    },
+  };
 }

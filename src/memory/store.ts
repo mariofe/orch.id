@@ -371,8 +371,9 @@ export class ProjectMemoryManager {
   ): Promise<MemoryUpdate> {
     const loaded = await this.load(root);
     const head = await this.#head(path.resolve(root));
+    const proposedAt = this.#now();
     const applied = applyOperations(loaded.memory, request.operations, {
-      now: this.#now(),
+      now: proposedAt,
       source: request.source,
       ...(head !== undefined && { head }),
       ...(this.#sanitizer && { sanitizer: this.#sanitizer }),
@@ -383,7 +384,7 @@ export class ProjectMemoryManager {
       id: randomUUID(),
       summary: request.summary,
       source: request.source,
-      createdAt: this.#now().toISOString(),
+      createdAt: proposedAt.toISOString(),
       base,
       operations: request.operations,
     });
@@ -423,6 +424,9 @@ export class ProjectMemoryManager {
   ): Promise<{ files: string[] }> {
     const resolved = await realpath(path.resolve(root));
     const update = MemoryUpdateSchema.parse(input);
+    if (!Number.isFinite(Date.parse(update.createdAt))) {
+      update.createdAt = this.#now().toISOString();
+    }
     const preview = await this.preview(resolved, update);
     if (preview.conflicts.length > 0) {
       throw new MemoryError(
@@ -453,6 +457,15 @@ export class ProjectMemoryManager {
       }
     }
     const rendered = renderTouchedFiles(applied);
+    for (const { file, after } of preview.files) {
+      if (rendered.get(file) !== after) {
+        throw new MemoryError(
+          'MEMORY_CONFLICT',
+          `${file} would differ from the approved preview. Propose the update again.`,
+          [file],
+        );
+      }
+    }
     const written: string[] = [];
     for (const [file, content] of rendered) {
       await writeMemoryFile(resolved, file, content, update.base[file] === null);
@@ -522,8 +535,9 @@ export class ProjectMemoryManager {
     const current = await readMemoryFiles({ root });
     const { memory } = parseMemoryFiles(current);
     const head = await this.#head(root);
+    const proposedAt = new Date(update.createdAt);
     const applied = applyOperations(memory, update.operations, {
-      now: this.#now(),
+      now: Number.isFinite(proposedAt.getTime()) ? proposedAt : this.#now(),
       source: update.source,
       ...(head !== undefined && { head }),
       ...(this.#sanitizer && { sanitizer: this.#sanitizer }),

@@ -83,7 +83,11 @@ export interface WorkflowRunState {
   /** Working directory of a run without a workspace (needed to resume it). */
   readonly workingDirectory?: string;
   /** Structure of the definition this run follows; resuming needs the same one. */
-  readonly definition?: { readonly fingerprint: string };
+  readonly definition?: {
+    readonly fingerprint: string;
+    /** Defined stages for clients visualizing a run, including steps not entered yet. */
+    readonly steps?: readonly { readonly id: string; readonly kind: StepKind }[];
+  };
   /**
    * Where execution continues after an interruption. `started`: the step was
    * entered (its visit counted) but has not finished, so it runs again in the

@@ -59,6 +59,9 @@ const RateLimitSchema = z.looseObject({
   }),
 });
 
+const ModelWindowSchema = z.object({ contextWindow: z.number().int().positive() });
+const ModelUsageSchema = z.record(z.string(), z.unknown());
+
 const TextBlockSchema = z.looseObject({ type: z.literal('text'), text: z.string() });
 const ToolUseBlockSchema = z.looseObject({
   type: z.literal('tool_use'),
@@ -72,6 +75,7 @@ const ToolUseBlockSchema = z.looseObject({
  */
 export class ClaudeStreamParser {
   sessionId: string | undefined;
+  #model: string | undefined;
   /** The last `result` message (a task notification may start another turn). */
   result: ClaudeResult | undefined;
   /** Lines that were not JSON, e.g. plain-text errors printed before the stream. */
@@ -82,6 +86,10 @@ export class ClaudeStreamParser {
   lastApiRetryError: string | undefined;
 
   constructor(private readonly emit: (event: AgentProviderEvent) => void) {}
+
+  get usage(): TokenUsage | undefined {
+    return this.result && normalizeClaudeUsage(this.result, this.#model);
+  }
 
   push(line: string): void {
     const trimmed = line.trim();
@@ -105,7 +113,7 @@ export class ClaudeStreamParser {
         }
         this.result = parsed.data;
         if (parsed.data.session_id !== undefined) this.sessionId = parsed.data.session_id;
-        const usage = parsed.data.usage && normalizeClaudeUsage(parsed.data);
+        const usage = this.usage;
         if (usage) this.emit({ type: 'usage', usage });
         for (const denial of parsed.data.permission_denials ?? []) {
           this.emit({
@@ -142,6 +150,7 @@ export class ClaudeStreamParser {
   #system(json: unknown): void {
     const init = InitSchema.safeParse(json);
     if (init.success) {
+      this.#model = init.data.model;
       if (this.sessionId !== init.data.session_id) {
         this.sessionId = init.data.session_id;
         this.emit({ type: 'session', sessionId: init.data.session_id });
@@ -179,12 +188,22 @@ export class ClaudeStreamParser {
 }
 
 /** Claude reports uncached input separately; `inputTokens` is the total. */
-export function normalizeClaudeUsage(result: ClaudeResult): TokenUsage | undefined {
+function normalizeClaudeUsage(
+  result: ClaudeResult,
+  model: string | undefined,
+): TokenUsage | undefined {
   const usage = result.usage;
   if (!usage) return undefined;
   const cacheRead = usage.cache_read_input_tokens ?? 0;
   const cacheCreation = usage.cache_creation_input_tokens ?? 0;
+  const modelUsage = ModelUsageSchema.safeParse(result['modelUsage']).data;
+  const entries = Object.values(modelUsage ?? {});
+  const primary =
+    (model === undefined ? undefined : modelUsage?.[model]) ??
+    (entries.length === 1 ? entries[0] : undefined);
+  const window = ModelWindowSchema.safeParse(primary).data?.contextWindow;
   return {
+    ...(window !== undefined && { contextWindowTokens: window }),
     inputTokens: usage.input_tokens + cacheRead + cacheCreation,
     outputTokens: usage.output_tokens,
     cacheReadInputTokens: cacheRead,

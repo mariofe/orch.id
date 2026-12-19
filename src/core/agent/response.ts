@@ -8,6 +8,10 @@ export interface TokenUsage {
   readonly cacheReadInputTokens?: number;
   readonly cacheCreationInputTokens?: number;
   readonly costUsd?: number;
+  /** Context window for the model that reported this usage, when available. */
+  readonly contextWindowTokens?: number;
+  /** Usage of the last turn when the counts above include multiple agents. */
+  readonly contextUsedTokens?: number | null;
 }
 
 interface AgentResponseBase {

@@ -1,0 +1,802 @@
+import { useEffect, useRef, useState } from 'react';
+
+import type {
+  ArchivedOutput,
+  Decision,
+  DecisionRequest,
+  TaskDetail,
+  TaskDiff,
+} from '../src/dashboard/types.js';
+import { ContextLeft } from './agent-context.js';
+import { rowStatus, workflowLabel } from './tasks.js';
+import {
+  api,
+  duration,
+  Empty,
+  Icon,
+  messageOf,
+  Notice,
+  number,
+  pretty,
+  shortDate,
+  Status,
+  timestamp,
+  usd,
+  useResource,
+} from './ui.js';
+
+const STAGE_NAMES: Record<string, string> = {
+  'final-approval': 'Approval',
+  'final-check': 'Final check',
+  snapshot: 'Snapshot',
+  plan: 'Plan',
+  implement: 'Implement',
+  validate: 'Validate',
+  review: 'Review',
+  correct: 'Correct',
+  'prepare-correction': 'Prepare correction',
+  'review-decision': 'Review decision',
+  propose: 'Propose',
+  critique: 'Critique',
+  revise: 'Revise',
+  decide: 'Decision',
+  routing: 'Routing',
+};
+const stageName = (step: string) => STAGE_NAMES[step] ?? step.replaceAll('-', ' ');
+const TABS = ['Overview', 'Activity & output', 'Git diff', 'Validation', 'Review'] as const;
+
+export function DetailPage({
+  id,
+  revision,
+  refresh,
+  goBack,
+}: {
+  id: string;
+  revision: number;
+  refresh: () => void;
+  goBack: () => void;
+}) {
+  const resource = useResource<TaskDetail>(`/tasks/${encodeURIComponent(id)}`, revision);
+  const [tab, setTab] = useState<(typeof TABS)[number]>('Overview');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function act(action: string, value?: unknown) {
+    setError('');
+    setBusy(true);
+    try {
+      await api(`/tasks/${encodeURIComponent(id)}/${action}`, 'POST', value);
+      refresh();
+    } catch (problem) {
+      setError(messageOf(problem));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const detail = resource?.data;
+  if (!detail)
+    return (
+      <>
+        <button type="button" className="back-button" onClick={goBack}>
+          <Icon name="arrow" size={16} /> Tasks
+        </button>
+        {resource?.error ? (
+          <Notice>{resource.error}</Notice>
+        ) : (
+          <Empty icon="clock" title="Loading task" />
+        )}
+      </>
+    );
+  const { row, decision } = detail;
+  return (
+    <>
+      <button type="button" className="back-button" onClick={goBack}>
+        <Icon name="arrow" size={16} /> Back to tasks
+      </button>
+      <header className="page-heading detail-heading">
+        <div>
+          <div className="detail-eyebrow">
+            <span className="workflow-tag">{workflowLabel(row.workflow)}</span>
+            <Status value={rowStatus(row)} />
+          </div>
+          <h1>{row.title}</h1>
+          <div className="detail-meta">
+            <span>
+              <Icon name="clock" size={14} /> {shortDate(row.updatedAt)}
+            </span>
+            {row.branch && (
+              <span>
+                <Icon name="branch" size={15} /> <code>{row.branch}</code>
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="action-group">
+          {(row.activity === 'interrupted' ||
+            (row.activity === 'awaiting-approval' && !decision)) && (
+            <button
+              className="button primary"
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                void act('resume');
+              }}
+            >
+              <Icon name="play" size={16} /> Resume
+            </button>
+          )}
+          {row.activity !== 'finished' && (
+            <button
+              className="button"
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                void act('cancel');
+              }}
+            >
+              <Icon name="stop" size={15} /> Cancel task
+            </button>
+          )}
+        </div>
+      </header>
+      {error && <Notice>{error}</Notice>}
+      {(row.error ?? detail.run?.error?.message) && (
+        <Notice>{row.error ?? detail.run?.error?.message}</Notice>
+      )}
+      {decision && (
+        <ApprovalCard
+          request={decision}
+          busy={busy}
+          decide={(value) => {
+            void act('approval', { requestId: decision.id, decision: value });
+          }}
+        />
+      )}
+      <WorkflowChart detail={detail} />
+      <div className="detail-tabs" aria-label="Task details">
+        {TABS.map((item) => (
+          <button
+            key={item}
+            type="button"
+            aria-pressed={tab === item}
+            className={tab === item ? 'selected' : ''}
+            onClick={() => {
+              setTab(item);
+            }}
+          >
+            {item}
+          </button>
+        ))}
+      </div>
+      {tab === 'Overview' && <TaskOverview detail={detail} />}
+      {tab === 'Activity & output' && <Activity detail={detail} />}
+      {tab === 'Git diff' && <DiffView id={id} detail={detail} />}
+      {tab === 'Validation' && <ValidationView detail={detail} />}
+      {tab === 'Review' && <ReviewView detail={detail} />}
+    </>
+  );
+}
+
+function ApprovalCard({
+  request,
+  busy,
+  decide,
+}: {
+  request: DecisionRequest;
+  busy: boolean;
+  decide: (value: Decision) => void;
+}) {
+  return (
+    <section className="approval-card" aria-label="Pending approval">
+      <div className="approval-title">
+        <span className="icon-tile amber">
+          <Icon name="shield" />
+        </span>
+        <div>
+          <h2>{request.title}</h2>
+          <p>{request.summary}</p>
+        </div>
+      </div>
+      {request.commands && (
+        <div className="approval-commands">
+          <p>Approval saves trust for this exact set of commands in this repository.</p>
+          {request.commands.map((command) => (
+            <div key={command.id}>
+              <code>{command.display}</code>
+              <small>
+                Directory: {command.cwd ?? 'repository root'}
+                {command.timeoutMs !== undefined
+                  ? ` · Timeout: ${duration(command.timeoutMs)}`
+                  : ''}
+              </small>
+              {command.env && <pre>{pretty(command.env)}</pre>}
+            </div>
+          ))}
+        </div>
+      )}
+      {request.details && (
+        <details className="record">
+          <summary>Approval details</summary>
+          <pre tabIndex={0}>{pretty(request.details)}</pre>
+        </details>
+      )}
+      <div className="action-group approval-actions">
+        {request.kind === 'workflow' && (
+          <button
+            type="button"
+            className="button"
+            disabled={busy}
+            onClick={() => {
+              decide('defer');
+            }}
+          >
+            Decide later
+          </button>
+        )}
+        <button
+          type="button"
+          className="button"
+          disabled={busy}
+          onClick={() => {
+            decide('reject');
+          }}
+        >
+          Reject
+        </button>
+        <button
+          type="button"
+          className="button primary"
+          disabled={busy}
+          onClick={() => {
+            decide('approve');
+          }}
+        >
+          <Icon name="check" size={16} /> Approve
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function WorkflowChart({ detail }: { detail: TaskDetail }) {
+  const { row, run, task } = detail;
+  const attempts = run?.attempts ?? [];
+  const stages = [
+    ...new Set([...detail.stages.map(({ id }) => id), ...attempts.map(({ stepId }) => stepId)]),
+  ];
+  if (row.stage && !stages.includes(row.stage)) stages.push(row.stage);
+  if (!stages.length) return null;
+  return (
+    <section className="card workflow-chart" aria-label="Workflow stages">
+      <div className="section-heading compact">
+        <div>
+          <h2>Workflow progress</h2>
+          <p>
+            {task?.corrections.used
+              ? `${task.corrections.used} correction rounds`
+              : workflowLabel(row.workflow)}
+          </p>
+        </div>
+        <Icon name="workflow" size={18} />
+      </div>
+      <ol className="pipeline" tabIndex={0} aria-label="Workflow stages">
+        {stages.map((step) => {
+          const last = attempts.filter((attempt) => attempt.stepId === step).at(-1);
+          const running = step === row.stage && row.activity !== 'finished';
+          const state = running
+            ? row.status === 'awaiting-approval'
+              ? 'waiting'
+              : 'active'
+            : (last?.status ?? 'idle');
+          return (
+            <li key={step} className={`stage stage-${state}`}>
+              <span className="stage-dot">
+                {state === 'succeeded' ? (
+                  <Icon name="check" size={13} />
+                ) : state === 'failed' ? (
+                  <Icon name="x" size={12} />
+                ) : (
+                  <i />
+                )}
+              </span>
+              <span>{stageName(step)}</span>
+              <span className="sr-only"> {state}</span>
+            </li>
+          );
+        })}
+      </ol>
+      {run && run.transitions.length > 0 && (
+        <details className="trace">
+          <summary>
+            Execution path <span>{run.transitions.length} transitions</span>
+          </summary>
+          <ol>
+            {run.transitions.map((transition, index) => (
+              <li key={`${transition.at}-${index}`}>
+                <code>
+                  {stageName(transition.from)} → {stageName(transition.to)}
+                </code>
+                <span>{transition.label ?? transition.reason}</span>
+                <time>{timestamp(transition.at)}</time>
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
+    </section>
+  );
+}
+
+function TaskOverview({ detail }: { detail: TaskDetail }) {
+  const { row, task, requirements, usage } = detail;
+  return (
+    <div className="detail-grid">
+      <section className="card content-card">
+        <h2>Requirements</h2>
+        <p className="preserve">
+          {requirements.length > 0 ? requirements : 'No requirements recorded.'}
+        </p>
+        {task?.acceptanceCriteria.length ? (
+          <>
+            <h3>Acceptance criteria</h3>
+            <ul className="criteria">
+              {task.acceptanceCriteria.map((criterion) => (
+                <li key={criterion.id}>
+                  <code>{criterion.id}</code>
+                  <span>{criterion.description}</span>
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : null}
+        {task?.plan && (
+          <details className="record">
+            <summary>Implementation plan</summary>
+            <pre tabIndex={0}>{pretty(task.plan)}</pre>
+          </details>
+        )}
+      </section>
+      <section className="card content-card">
+        <h2>Run details</h2>
+        <dl className="meta-list">
+          <div>
+            <dt>Task ID</dt>
+            <dd>
+              <code>{row.taskId}</code>
+            </dd>
+          </div>
+          <div>
+            <dt>Base</dt>
+            <dd>
+              <code>{task?.baseCommit?.slice(0, 12) ?? task?.options.base ?? '—'}</code>
+            </dd>
+          </div>
+          <div>
+            <dt>Active duration</dt>
+            <dd>{duration(usage.activeMs)}</dd>
+          </div>
+          <div>
+            <dt>Agent calls</dt>
+            <dd>{number.format(usage.agentAttempts)}</dd>
+          </div>
+          <div>
+            <dt>Reported tokens</dt>
+            <dd>
+              {usage.agentAttempts > usage.attemptsWithoutTokens
+                ? number.format(usage.tokens)
+                : '—'}
+            </dd>
+          </div>
+          <div>
+            <dt>Reported cost</dt>
+            <dd>
+              {usage.agentAttempts > usage.attemptsWithoutCost ? usd.format(usage.costUsd) : '—'}
+            </dd>
+          </div>
+        </dl>
+        {detail.agents.length > 0 && (
+          <>
+            <h3>Est. context tokens left</h3>
+            <dl className="meta-list agent-context-list">
+              {detail.agents.map((agent) => (
+                <div key={agent.id}>
+                  <dt>
+                    <code>{agent.id}</code>
+                  </dt>
+                  <dd>
+                    <ContextLeft context={agent.context} />
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </>
+        )}
+        {task && (
+          <div className="agent-config-summary">
+            {Object.entries(task.options.agents).map(([role, agent]) => (
+              <div key={role}>
+                <span className="capitalize">{role}</span>
+                <code>
+                  {task.options.models[role] ? `${agent} / ${task.options.models[role]}` : agent}
+                </code>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function Activity({ detail }: { detail: TaskDetail }) {
+  const [follow, setFollow] = useState(true);
+  const [filter, setFilter] = useState('all');
+  const ref = useRef<HTMLDivElement>(null);
+  const archives = useResource<ArchivedOutput[]>(
+    detail.archiveCount ? `/tasks/${encodeURIComponent(detail.row.taskId)}/archives` : null,
+    detail.archiveCount,
+  );
+  const logs = detail.logs.filter((log) => filter === 'all' || log.level === filter);
+  const last = logs.at(-1)?.id;
+  useEffect(() => {
+    if (follow && ref.current) ref.current.scrollTop = ref.current.scrollHeight;
+  }, [follow, last]);
+  const attempts = detail.run?.attempts ?? [];
+  const outputs = Object.entries(detail.run?.outputs ?? {});
+  return (
+    <>
+      <section className="card activity-card">
+        <div className="section-heading">
+          <div>
+            <h2>Execution log</h2>
+            <p>Latest browser-run events</p>
+          </div>
+          <div className="action-group">
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={follow}
+                onChange={(event) => {
+                  setFollow(event.target.checked);
+                }}
+              />{' '}
+              Follow
+            </label>
+            <select
+              aria-label="Filter logs"
+              value={filter}
+              onChange={(event) => {
+                setFilter(event.target.value);
+              }}
+            >
+              <option value="all">All events</option>
+              <option value="output">Agent output</option>
+              <option value="warn">Warnings</option>
+            </select>
+          </div>
+        </div>
+        <div className="terminal" role="log" aria-label="Execution log" tabIndex={0} ref={ref}>
+          {logs.length ? (
+            logs.map((log) => (
+              <div key={log.id} className={`log-line log-${log.level}`}>
+                <time>{timestamp(log.time)}</time>
+                <span>
+                  {log.source} / {log.step}
+                </span>
+                <pre>{log.text}</pre>
+              </div>
+            ))
+          ) : (
+            <div className="empty-log">
+              No live events. Recorded attempts and outputs appear below.
+            </div>
+          )}
+        </div>
+      </section>
+      {attempts.length > 0 && (
+        <section className="card content-card section-space">
+          <h2>Recorded attempts</h2>
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Step</th>
+                  <th>Agent</th>
+                  <th>Attempt</th>
+                  <th>Status</th>
+                  <th>Duration</th>
+                </tr>
+              </thead>
+              <tbody>
+                {attempts.map((attempt) => (
+                  <tr key={`${attempt.stepId}-${attempt.visit}-${attempt.attempt}`}>
+                    <td>
+                      {stageName(attempt.stepId)}
+                      {attempt.failure && <small>{attempt.failure.message}</small>}
+                    </td>
+                    <td>{attempt.agent?.providerId ?? '—'}</td>
+                    <td>{attempt.attempt}</td>
+                    <td>
+                      <Status value={attempt.status} />
+                    </td>
+                    <td>
+                      {duration(Date.parse(attempt.finishedAt) - Date.parse(attempt.startedAt))}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+      {(outputs.length > 0 || (archives?.data?.length ?? 0) > 0) && (
+        <section className="card content-card section-space">
+          <h2>Saved step output</h2>
+          {outputs.map(([step, value]) => (
+            <details className="record" key={step}>
+              <summary>{stageName(step)}</summary>
+              <pre tabIndex={0}>{pretty(value)}</pre>
+            </details>
+          ))}
+          {archives?.data
+            ?.filter((archive) => archive.visit > 1)
+            .map((archive) => (
+              <details className="record" key={`${archive.stepId}-${archive.visit}`}>
+                <summary>
+                  {stageName(archive.stepId)} · visit {archive.visit}
+                </summary>
+                <pre tabIndex={0}>{pretty(archive.data)}</pre>
+              </details>
+            ))}
+        </section>
+      )}
+    </>
+  );
+}
+
+function DiffView({ id, detail }: { id: string; detail: TaskDetail }) {
+  const [refresh, setRefresh] = useState(0);
+  const [copied, setCopied] = useState(false);
+  const enabled = detail.task?.workspace != null || detail.row.workflow === 'review';
+  const diff = useResource<TaskDiff>(
+    enabled ? `/tasks/${encodeURIComponent(id)}/diff` : null,
+    refresh,
+  );
+  if (!enabled)
+    return (
+      <section className="card">
+        <Empty icon="branch" title="No task diff">
+          <p>A diff is available once the task has a worktree or review snapshot.</p>
+        </Empty>
+      </section>
+    );
+  return (
+    <section className="card">
+      <div className="section-heading">
+        <div>
+          <h2>Changes against base</h2>
+          <p>
+            {diff?.data ? (
+              <>
+                {diff.data.changes.summary.filesChanged}{' '}
+                {diff.data.changes.summary.filesChanged === 1 ? 'file' : 'files'}{' '}
+                <span className="positive">+{diff.data.changes.summary.additions}</span>{' '}
+                <span className="negative">−{diff.data.changes.summary.deletions}</span>
+              </>
+            ) : (
+              'Inspect the task branch and worktree.'
+            )}
+          </p>
+        </div>
+        <div className="action-group">
+          <button
+            type="button"
+            className="button"
+            onClick={() => {
+              setRefresh((value) => value + 1);
+            }}
+          >
+            <Icon name="refresh" size={15} /> Refresh
+          </button>
+          {diff?.data?.diff && (
+            <button
+              className="button"
+              type="button"
+              onClick={() => {
+                const patch = diff.data?.diff ?? '';
+                void navigator.clipboard.writeText(patch).then(
+                  () => {
+                    setCopied(true);
+                  },
+                  () => {
+                    setCopied(false);
+                  },
+                );
+              }}
+            >
+              <Icon name="copy" size={15} /> {copied ? 'Copied' : 'Copy patch'}
+            </button>
+          )}
+        </div>
+      </div>
+      {diff?.error && <Notice>{diff.error}</Notice>}
+      {diff?.data && (
+        <>
+          {diff.data.changes.files.length > 0 && (
+            <div className="changed-files">
+              {diff.data.changes.files.map((file) => (
+                <div key={file.path}>
+                  <Icon name="file" size={14} />
+                  <code>{file.path}</code>
+                  <span>{file.status}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          {diff.data.truncated && (
+            <Notice tone="info">
+              This patch is truncated. Use the CLI or Git to view the full diff.
+            </Notice>
+          )}
+          {diff.data.diff ? (
+            <Patch text={diff.data.diff} />
+          ) : (
+            <Empty icon="branch" title="No tracked diff">
+              <p>Untracked files appear in the file list.</p>
+            </Empty>
+          )}
+        </>
+      )}
+      {!diff && <Empty icon="clock" title="Loading diff" />}
+    </section>
+  );
+}
+
+export function Patch({ text }: { text: string }) {
+  return (
+    <pre className="patch" tabIndex={0} aria-label="Git patch">
+      {text.split('\n').map((line, index) => {
+        const className =
+          line.startsWith('+++') ||
+          line.startsWith('---') ||
+          line.startsWith('diff ') ||
+          line.startsWith('@@')
+            ? 'patch-head'
+            : line.startsWith('+')
+              ? 'patch-add'
+              : line.startsWith('-')
+                ? 'patch-remove'
+                : '';
+        return (
+          <span key={index} className={className}>
+            {line}
+            {'\n'}
+          </span>
+        );
+      })}
+    </pre>
+  );
+}
+
+function ValidationView({ detail }: { detail: TaskDetail }) {
+  const validation = detail.task?.validation;
+  const failures = (detail.run?.attempts ?? []).filter(
+    ({ stepId, failure }) => stepId === 'validate' && failure !== undefined,
+  );
+  const archives = useResource<ArchivedOutput[]>(
+    detail.archiveCount ? `/tasks/${encodeURIComponent(detail.row.taskId)}/archives` : null,
+    detail.archiveCount,
+  );
+  const reports = archives?.data?.filter((archive) => archive.stepId === 'validate') ?? [];
+  return (
+    <section className="card content-card">
+      <h2>Validation results</h2>
+      {!validation && !failures.length ? (
+        <Empty icon="check" title="No validation results">
+          <p>Command outcomes appear after validation runs.</p>
+        </Empty>
+      ) : (
+        <>
+          {validation && (
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Command</th>
+                    <th>Kind</th>
+                    <th>Result</th>
+                    <th>Exit code</th>
+                    <th>Diagnostics</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {validation.results.map((result) => (
+                    <tr key={result.id}>
+                      <td>
+                        <code>{result.id}</code>
+                      </td>
+                      <td>{result.kind}</td>
+                      <td>
+                        <Status value={result.status} />
+                      </td>
+                      <td>{result.exitCode ?? '—'}</td>
+                      <td>{result.diagnostics}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {failures.map((attempt) => (
+            <details className="record" key={`${attempt.visit}-${attempt.attempt}`}>
+              <summary>Validation failure · visit {attempt.visit}</summary>
+              <pre tabIndex={0}>{pretty(attempt.failure)}</pre>
+            </details>
+          ))}
+          {reports.map((record) => (
+            <details className="record" key={record.visit}>
+              <summary>Command output · visit {record.visit}</summary>
+              <pre tabIndex={0}>{pretty(record.data)}</pre>
+            </details>
+          ))}
+        </>
+      )}
+    </section>
+  );
+}
+
+function ReviewView({ detail }: { detail: TaskDetail }) {
+  const review = detail.task?.review;
+  if (!review)
+    return (
+      <section className="card">
+        <Empty icon="review" title="No review findings">
+          <p>Findings appear after an independent review.</p>
+        </Empty>
+      </section>
+    );
+  return (
+    <section className="card content-card">
+      <div className="split">
+        <h2>Review findings</h2>
+        <Status value={review.verdict} />
+      </div>
+      <p className="preserve">{review.summary}</p>
+      {review.findings.length > 0 ? (
+        <ul className="findings">
+          {review.findings.map((finding, index) => (
+            <li key={index}>
+              <div>
+                <span className={`severity severity-${finding.severity}`}>{finding.severity}</span>
+                <span>{finding.category}</span>
+                {finding.file && (
+                  <code>
+                    {finding.file}
+                    {finding.line ? `:${finding.line}` : ''}
+                  </code>
+                )}
+              </div>
+              <p>{finding.description}</p>
+              {finding.suggestion && <small>{finding.suggestion}</small>}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="muted">The reviewer reported no findings.</p>
+      )}
+      {review.criteria.length > 0 && (
+        <>
+          <h3>Criteria assessment</h3>
+          <ul className="criteria">
+            {review.criteria.map((criterion) => (
+              <li key={criterion.id}>
+                <code>{criterion.id}</code>
+                <Status value={criterion.status === 'met' ? 'passed' : criterion.status} />
+                <span>{criterion.evidence}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}

@@ -1,0 +1,819 @@
+import { randomUUID } from 'node:crypto';
+import { readdir, realpath, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
+
+import { z } from 'zod';
+import type { MemoryUpdate } from '../memory/updates.js';
+import type { MemoryPreview } from '../memory/store.js';
+
+import { ROLES_OF, WORKFLOW_KINDS, WorkflowSettingsSchema } from '../config/settings.js';
+import type { Container } from '../container.js';
+import { ContextSanitizer } from '../context/sanitize.js';
+import type { TokenUsage } from '../core/agent/response.js';
+import { HarnessError } from '../core/errors.js';
+import { buildReport } from '../evaluation/report.js';
+import { loadResults, RESULTS_FILE } from '../evaluation/results.js';
+import { budgetUsage } from '../orchestration/budget.js';
+import type { WorkflowEvent } from '../orchestration/events.js';
+import { isTerminal } from '../orchestration/state-machine.js';
+import { FileRecordStore } from '../persistence/record-store.js';
+import type { WorkflowRunState } from '../persistence/run-store.js';
+import { decodeSession } from '../routing/fallback-provider.js';
+import { TaskRouter } from '../routing/router.js';
+import { loadProjectConfig } from '../validation/project-config.js';
+import { ChangeSnapshotSchema } from '../workflows/feature/schemas.js';
+import type { TaskResult, TaskRunHooks } from '../workflows/tasks.js';
+import type {
+  AgentMetrics,
+  Decision,
+  DecisionRequest,
+  LogLine,
+  MemoryRequest,
+  Metrics,
+  Overview,
+  Project,
+  TaskDetail,
+  TaskDiff,
+  TaskRequest,
+  TaskRow,
+} from './types.js';
+
+const ProjectSchema = z.strictObject({
+  id: z.uuid(),
+  name: z.string().min(1).max(100),
+  root: z.string(),
+});
+const MAX_LOG_LINES = 800;
+const MAX_LOG_CHARS = 5000;
+const MAX_DIFF_CHARS = 500_000;
+const RETAINED_JOBS = 60;
+
+export class DashboardError extends HarnessError {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super('DASHBOARD_ERROR', message);
+  }
+}
+
+interface Job {
+  row: TaskRow;
+  requirements: string;
+  controller: AbortController;
+  logs: LogLine[];
+  nextLine: number;
+  settled: boolean;
+  execution?: Promise<void>;
+  decision?: { request: DecisionRequest; answer: (decision: Decision) => void };
+  result?: TaskResult;
+}
+
+export class DashboardService {
+  readonly #projects: FileRecordStore<Project>;
+  readonly #memoryProposals = new Map<
+    string,
+    { projectId: string; update: MemoryUpdate; preview: MemoryPreview }
+  >();
+  readonly #jobs = new Map<string, Job>();
+  readonly #listeners = new Set<(taskId: string | null) => void>();
+  readonly #sanitize = new ContextSanitizer();
+
+  constructor(private readonly container: Container) {
+    this.#projects = new FileRecordStore(path.join(container.home, 'dashboard', 'projects'), {
+      schema: ProjectSchema,
+    });
+  }
+
+  safeText(text: string): string {
+    return this.#sanitize.sanitize(text).text;
+  }
+
+  subscribe(listener: (taskId: string | null) => void): () => void {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  }
+
+  #notify(taskId: string | null = null): void {
+    for (const listener of this.#listeners) listener(taskId);
+  }
+
+  async project(id: string): Promise<Project> {
+    if (!z.uuid().safeParse(id).success) throw new DashboardError(404, 'Project not found');
+    const record = await this.#projects.get(id);
+    if (!record) throw new DashboardError(404, 'Project not found');
+    return record.data;
+  }
+
+  async addProject(directory: string, name?: string): Promise<Project> {
+    if (!path.isAbsolute(directory))
+      throw new DashboardError(400, 'Enter an absolute path to a local Git repository');
+    const info = await this.container.workspaces.detect(directory);
+    if (info.isWorktree)
+      throw new DashboardError(400, 'Register the main checkout of the repository');
+    const root = await realpath(info.root);
+    const projects = await this.#projects.list();
+    const found = projects.find(({ data }) => data.root === root);
+    if (found) return found.data;
+    const project = ProjectSchema.parse({
+      id: randomUUID(),
+      root,
+      name: name ?? path.basename(root).slice(0, 100),
+    });
+    await this.#projects.put(project.id, project);
+    this.#notify();
+    return project;
+  }
+
+  async renameProject(id: string, name: string): Promise<Project> {
+    const current = await this.project(id);
+    const project = ProjectSchema.parse({ ...current, name });
+    await this.#projects.put(id, project);
+    this.#notify();
+    return project;
+  }
+
+  async removeProject(id: string): Promise<void> {
+    await this.project(id);
+    if ([...this.#jobs.values()].some((job) => job.row.projectId === id && !job.settled)) {
+      throw new DashboardError(
+        409,
+        'Wait for this project’s dashboard tasks to finish or cancel them first',
+      );
+    }
+    await this.#projects.delete(id);
+    for (const [taskId, job] of this.#jobs) {
+      if (job.row.projectId === id) this.#jobs.delete(taskId);
+    }
+    this.#notify();
+  }
+
+  async inspectProject(id: string) {
+    return this.container.taskService.inspectProject((await this.project(id)).root);
+  }
+
+  async providerHealth(): Promise<Overview['providers']> {
+    return Promise.all(this.#providers().map((provider) => this.#checkProvider(provider)));
+  }
+
+  async providerStatus(id: string): Promise<Overview['providers'][number]> {
+    const provider = this.#providers().find((candidate) => candidate.id === id);
+    if (!provider) throw new DashboardError(404, 'Provider not found');
+    return this.#checkProvider(provider);
+  }
+
+  async #checkProvider(provider: Overview['providers'][number]) {
+    const health = await this.container.agents
+      .get(provider.id)
+      .checkHealth?.(AbortSignal.timeout(10_000))
+      .catch(() => undefined);
+    return { ...provider, ...(health && { health }) };
+  }
+
+  async providerUsage(id: string) {
+    if (!this.#providers().some((provider) => provider.id === id)) {
+      throw new DashboardError(404, 'Provider not found');
+    }
+    const agent = this.container.agents.get(id);
+    if (!agent.readUsageLimits)
+      throw new DashboardError(409, 'This provider does not expose usage limits');
+    return agent.readUsageLimits(AbortSignal.timeout(13_000));
+  }
+
+  #providers(): Overview['providers'] {
+    return this.container.agents
+      .list()
+      .filter((agent) => !agent.id.startsWith('fallback-'))
+      .map((agent) => ({
+        id: agent.id,
+        name: agent.displayName,
+        models: agent.capabilities.models,
+      }));
+  }
+
+  async overview(projectId?: string): Promise<Overview> {
+    const projects = (await this.#projects.list())
+      .map(({ data }) => data)
+      .sort((a, b) => a.name.localeCompare(b.name));
+    if (projectId !== undefined && !projects.some((project) => project.id === projectId)) {
+      throw new DashboardError(404, 'Project not found');
+    }
+    const selected = new Map(
+      projects
+        .filter((project) => projectId === undefined || project.id === projectId)
+        .map((project) => [project.root, project.id]),
+    );
+    if (selected.size === 0)
+      return {
+        projects,
+        roles: ROLES_OF,
+        tasks: [],
+        providers: this.#providers(),
+        metrics: metrics([], this.#agentMetrics([], true)),
+      };
+    const [summaries, records, runs] = await Promise.all([
+      this.container.taskService.list(),
+      this.container.tasks.list(),
+      this.container.runStore.list(),
+    ]);
+    const repositories = new Map(records.map(({ data }) => [data.taskId, data.options.repository]));
+    const tasks = new Map<string, TaskRow>();
+    for (const summary of summaries) {
+      const repository = repositories.get(summary.taskId);
+      const projectId = repository === undefined ? undefined : selected.get(repository);
+      if (projectId !== undefined) tasks.set(summary.taskId, { ...summary, projectId });
+    }
+    for (const job of this.#jobs.values()) {
+      if (![...selected.values()].includes(job.row.projectId)) continue;
+      const saved = tasks.get(job.row.taskId);
+      if (saved && job.settled) continue;
+      tasks.set(job.row.taskId, {
+        ...job.row,
+        ...(job.decision && { status: 'awaiting-approval' }),
+        ...(saved && { branch: saved.branch, runId: saved.runId }),
+      });
+    }
+    const rows = [...tasks.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const knownRuns = new Set(rows.map(({ runId }) => runId));
+    const projectRuns = runs.filter((run) => knownRuns.has(run.runId));
+    return {
+      projects,
+      roles: ROLES_OF,
+      tasks: rows,
+      providers: this.#providers(),
+      metrics: metrics(projectRuns, this.#agentMetrics(projectRuns, true)),
+    };
+  }
+
+  #agentMetrics(runs: readonly WorkflowRunState[], includeRegistered: boolean): AgentMetrics[] {
+    const windows = this.container.config.context.compaction.contextWindows;
+    const windowFor = (id: string, usage?: TokenUsage) =>
+      (Object.hasOwn(windows, id) ? windows[id] : undefined) ??
+      usage?.contextWindowTokens ??
+      this.container.agents.find(id)?.capabilities.contextWindowTokens ??
+      null;
+    const entries = new Map<string, AgentMetrics>();
+    const row = (id: string) => {
+      const current = entries.get(id);
+      if (current) return current;
+      const created: AgentMetrics = {
+        id,
+        calls: 0,
+        durationMs: 0,
+        tokens: 0,
+        measured: 0,
+        context: { windowTokens: windowFor(id), remainingTokens: null, measuredAt: null },
+      };
+      entries.set(id, created);
+      return created;
+    };
+
+    if (includeRegistered) {
+      for (const { id } of this.#providers()) row(id);
+    }
+    for (const run of runs) {
+      for (const attempt of run.attempts) {
+        const { agent } = attempt;
+        if (!agent) continue;
+        // Routed fallback sessions identify the provider that actually did the work.
+        const owner =
+          agent.providerId.startsWith('fallback-') && agent.sessionId
+            ? decodeSession(agent.sessionId)?.providerId
+            : undefined;
+        const id = owner ?? agent.providerId;
+        const data = row(id);
+        data.calls += 1;
+        data.durationMs += Math.max(
+          0,
+          Date.parse(attempt.finishedAt) - Date.parse(attempt.startedAt),
+        );
+        if (!agent.usage) continue;
+        const used =
+          agent.usage.contextUsedTokens === undefined
+            ? agent.usage.inputTokens + agent.usage.outputTokens
+            : agent.usage.contextUsedTokens;
+        if (used === null) continue;
+        data.measured += 1;
+        data.tokens += used;
+        if (data.context.measuredAt !== null && data.context.measuredAt >= attempt.finishedAt)
+          continue;
+        const window = windowFor(id, agent.usage);
+        data.context = {
+          windowTokens: window,
+          remainingTokens: window === null ? null : Math.max(0, window - used),
+          measuredAt: attempt.finishedAt,
+        };
+      }
+    }
+    return [...entries.values()].sort((a, b) => b.calls - a.calls || a.id.localeCompare(b.id));
+  }
+
+  async start(input: TaskRequest): Promise<TaskRow> {
+    const project = await this.project(input.projectId);
+    const id = `task-${randomUUID()}`;
+    const job = this.#job(
+      {
+        taskId: id,
+        runId: id,
+        projectId: project.id,
+        title: input.title ?? input.requirements.split('\n')[0]?.slice(0, 120) ?? 'Task',
+        workflow: input.workflow,
+        status: 'pending',
+        activity: 'running',
+        stage: 'routing',
+        branch: null,
+        updatedAt: new Date().toISOString(),
+      },
+      input.requirements,
+    );
+    this.#execute(job, async (hooks) => {
+      const projectConfig = await loadProjectConfig({ directory: project.root });
+      const decision = await this.container.router.route({
+        text: input.requirements,
+        repository: project.root,
+        workflows: input.workflow === 'auto' ? WORKFLOW_KINDS : [input.workflow],
+        project: {
+          ...(projectConfig?.config.workflows && { workflows: projectConfig.config.workflows }),
+          ...(projectConfig?.config.routing && { routing: projectConfig.config.routing }),
+        },
+        execution: (kind) => {
+          const applies = (role: string) => ROLES_OF[kind].some((candidate) => role === candidate);
+          const agents = Object.fromEntries(
+            Object.entries(input.settings.agents ?? {}).filter(([role]) => applies(role)),
+          );
+          const models = Object.fromEntries(
+            Object.entries(input.settings.models ?? {}).filter(([role]) => applies(role)),
+          );
+          return { [kind]: WorkflowSettingsSchema.parse({ agents, models }) };
+        },
+        signal: job.controller.signal,
+      });
+      job.controller.signal.throwIfAborted();
+      TaskRouter.assertRunnable(decision);
+      job.row = { ...job.row, workflow: decision.workflow };
+      this.#log(
+        job,
+        'routing',
+        'harness',
+        `Selected ${decision.workflow} · ${decision.roles.map((role) => `${role.role}: ${role.preferred}`).join(', ')}`,
+      );
+      const common = {
+        repository: project.root,
+        settings: decision.settings,
+        routing: decision.stored,
+        ...hooks,
+        ...(input.base && { base: input.base }),
+      };
+      if (decision.workflow === 'review') {
+        return this.container.taskService.review({
+          ...common,
+          runId: id,
+          focus: input.requirements,
+          ...(input.title && { title: input.title }),
+        });
+      }
+      const options = {
+        ...common,
+        taskId: id,
+        requirements: input.requirements,
+        ...(input.title && { title: input.title }),
+      };
+      if (decision.workflow === 'architect') return this.container.taskService.architect(options);
+      return this.container.taskService.start(decision.workflow, options);
+    });
+    return job.row;
+  }
+
+  async resume(id: string): Promise<TaskRow> {
+    const { row, task } = await this.detail(id);
+    if (
+      !task ||
+      (row.activity !== 'interrupted' && row.activity !== 'awaiting-approval') ||
+      this.#jobs.get(id)?.settled === false
+    ) {
+      throw new DashboardError(409, 'Only interrupted or paused tasks can be resumed');
+    }
+    const job = this.#job(
+      { ...row, activity: 'running', status: 'pending' },
+      task.requirements.text,
+    );
+    this.#execute(job, (hooks) => this.container.taskService.resume(id, hooks));
+    return job.row;
+  }
+
+  async cancel(id: string): Promise<void> {
+    const job = this.#jobs.get(id);
+    if (job && !job.settled) {
+      job.controller.abort(new Error('Canceled from dashboard'));
+      this.#notify(id);
+      return;
+    }
+    await this.#storedTask(id);
+    await this.container.taskService.cancel(id);
+    this.#notify(id);
+  }
+
+  decide(taskId: string, requestId: string, decision: Decision): void {
+    const pending = this.#jobs.get(taskId)?.decision;
+    if (pending?.request.id !== requestId)
+      throw new DashboardError(409, 'This approval is no longer pending');
+    if (decision === 'defer' && pending.request.kind !== 'workflow') {
+      throw new DashboardError(400, 'Validation authorization must be approved or rejected');
+    }
+    pending.answer(decision);
+  }
+
+  #job(row: TaskRow, requirements: string): Job {
+    const previous = this.#jobs.get(row.taskId);
+    if (previous?.settled === false) throw new DashboardError(409, 'Task is already running');
+    const job: Job = {
+      row,
+      requirements,
+      logs: previous?.logs ?? [],
+      nextLine: previous?.nextLine ?? 0,
+      controller: new AbortController(),
+      settled: false,
+    };
+    this.#jobs.set(row.taskId, job);
+    this.#notify(row.taskId);
+    return job;
+  }
+
+  #execute(job: Job, work: (hooks: TaskRunHooks) => Promise<TaskResult>): void {
+    const signal = job.controller.signal;
+    const hooks: TaskRunHooks = {
+      signal,
+      onEvent: (event) => {
+        this.#event(job, event);
+      },
+      approve: async (request) => {
+        const decision = await this.#decision(job, {
+          kind: 'workflow',
+          title: request.title,
+          summary: request.summary,
+          details: request.details,
+        });
+        return {
+          approved: decision === 'approve',
+          deferred: decision === 'defer',
+          approver: 'dashboard',
+        };
+      },
+      approveValidation: async (request) =>
+        (await this.#decision(job, {
+          kind: 'validation',
+          title: 'Authorize validation commands',
+          summary: request.origin ?? request.repositoryRoot,
+          commands: request.commands,
+        })) === 'approve',
+    };
+    job.execution = (async () => {
+      try {
+        const result = await work(hooks);
+        job.result = result;
+        job.row = {
+          ...job.row,
+          runId: result.runId,
+          status: result.status,
+          branch: result.state.workspace?.branch ?? null,
+          activity: result.status === 'awaiting-approval' ? 'awaiting-approval' : 'finished',
+          ...(result.status === 'failed' && { error: this.safeText(result.error.message) }),
+        };
+      } catch (error) {
+        const message = this.safeText(error instanceof Error ? error.message : String(error));
+        job.row = {
+          ...job.row,
+          status: signal.aborted ? 'canceled' : 'failed',
+          activity: 'finished',
+          error: message,
+        };
+        this.#log(job, job.row.stage ?? 'task', 'harness', message, 'warn');
+      } finally {
+        job.settled = true;
+        job.row = { ...job.row, updatedAt: new Date().toISOString() };
+        const completed = [...this.#jobs.entries()].filter(([, other]) => other.settled);
+        for (const [id] of completed.slice(0, Math.max(0, completed.length - RETAINED_JOBS)))
+          this.#jobs.delete(id);
+        this.#notify(job.row.taskId);
+      }
+    })();
+  }
+
+  #decision(job: Job, content: Omit<DecisionRequest, 'id'>): Promise<Decision> {
+    const signal = job.controller.signal;
+    if (signal.aborted) return Promise.resolve('reject');
+    return new Promise((resolve) => {
+      const request = { ...content, id: randomUUID() };
+      const onAbort = () => {
+        answer('reject');
+      };
+      const answer = (decision: Decision) => {
+        signal.removeEventListener('abort', onAbort);
+        delete job.decision;
+        this.#log(
+          job,
+          job.row.stage ?? 'approval',
+          'human',
+          decision === 'approve'
+            ? 'Approved'
+            : decision === 'defer'
+              ? 'Decision deferred'
+              : 'Rejected',
+          decision === 'reject' ? 'warn' : 'info',
+        );
+        this.#notify(job.row.taskId);
+        resolve(decision);
+      };
+      job.decision = { request, answer };
+      signal.addEventListener('abort', onAbort, { once: true });
+      this.#notify(job.row.taskId);
+    });
+  }
+
+  #event(job: Job, event: WorkflowEvent): void {
+    job.row = { ...job.row, runId: event.runId, updatedAt: event.timestamp.toISOString() };
+    if (event.type === 'run-status' && !isTerminal(event.to)) {
+      job.row = { ...job.row, status: event.to };
+    }
+    if (event.type === 'workspace-created')
+      job.row = { ...job.row, branch: event.workspace.branch };
+    if (event.type === 'step-started') {
+      job.row = { ...job.row, stage: event.stepId };
+      this.#log(job, event.stepId, 'harness', `Started · attempt ${event.attempt}`);
+    } else if (event.type === 'step-succeeded') {
+      this.#log(job, event.stepId, 'harness', 'Step completed');
+    } else if (event.type === 'step-failed') {
+      this.#log(job, event.stepId, 'harness', event.failure.message, 'warn');
+    } else if (event.type === 'agent-event') {
+      const agent = event.event;
+      if (agent.type === 'text')
+        this.#log(job, event.stepId, agent.providerId, agent.text, 'output');
+      if (agent.type === 'diagnostic')
+        this.#log(job, event.stepId, agent.providerId, agent.message, agent.level);
+      if (agent.type === 'tool-call')
+        this.#log(job, event.stepId, agent.providerId, `Tool: ${agent.toolName}`);
+      if (
+        agent.type === 'completed' &&
+        agent.response.output &&
+        !job.logs.some(
+          (line) =>
+            line.step === event.stepId &&
+            line.level === 'output' &&
+            line.text === agent.response.output,
+        )
+      ) {
+        this.#log(job, event.stepId, agent.providerId, agent.response.output, 'output');
+      }
+    }
+    this.#notify(job.row.taskId);
+  }
+
+  #log(
+    job: Job,
+    step: string,
+    source: string,
+    text: string,
+    level: LogLine['level'] = 'info',
+  ): void {
+    const sanitized = stripVTControlCharacters(this.safeText(text));
+    job.logs.push({
+      id: ++job.nextLine,
+      time: new Date().toISOString(),
+      step,
+      source,
+      level,
+      text:
+        sanitized.length > MAX_LOG_CHARS
+          ? `${sanitized.slice(0, MAX_LOG_CHARS)}\n… truncated`
+          : sanitized,
+    });
+    if (job.logs.length > MAX_LOG_LINES) job.logs.shift();
+  }
+
+  async #storedTask(id: string) {
+    if (!/^[a-z0-9][a-z0-9-]{0,100}$/.test(id)) throw new DashboardError(404, 'Task not found');
+    const record = await this.container.tasks.get(id);
+    if (!record) throw new DashboardError(404, 'Task not found');
+    const project = (await this.#projects.list()).find(
+      ({ data }) => data.root === record.data.options.repository,
+    );
+    if (!project) throw new DashboardError(404, 'Add the task’s project to inspect this run');
+    return { task: record.data, project: project.data };
+  }
+
+  async detail(id: string): Promise<TaskDetail> {
+    const job = this.#jobs.get(id);
+    const stored = await this.#storedTask(id).catch((error: unknown) => {
+      if (!job || !(error instanceof DashboardError) || error.status !== 404) throw error;
+      return undefined;
+    });
+    const run =
+      (await this.container.runStore.get(stored?.task.runId ?? job?.row.runId ?? id)) ??
+      job?.result?.state;
+    const task = stored?.task;
+    let row = job?.row;
+    if (stored && task && (!job || job.settled)) {
+      const status = run?.status ?? task.status;
+      const holder = isTerminal(status)
+        ? undefined
+        : await this.container.runStore.holder?.(task.runId);
+      row = {
+        projectId: stored.project.id,
+        taskId: id,
+        runId: task.runId,
+        workflow: task.options.workflow,
+        title:
+          task.requirements.title ?? task.requirements.text.split('\n')[0]?.slice(0, 120) ?? 'Task',
+        status,
+        activity: isTerminal(status)
+          ? 'finished'
+          : holder?.alive === true
+            ? 'running'
+            : status === 'awaiting-approval'
+              ? 'awaiting-approval'
+              : 'interrupted',
+        stage: run?.currentStepId ?? task.stage,
+        branch: task.workspace?.branch ?? null,
+        updatedAt: run?.updatedAt ?? task.updatedAt,
+        ...(job?.row.error && { error: job.row.error }),
+      };
+    }
+    if (!row) throw new DashboardError(404, 'Task not found');
+    const publicTask = task
+      ? (({ sessions: _sessions, archived: _archived, ...rest }) => rest)(task)
+      : null;
+    const publicRun: TaskDetail['run'] = run
+      ? {
+          createdAt: run.createdAt,
+          attempts: run.attempts.map(({ agent, ...attempt }) => ({
+            ...attempt,
+            ...(agent && {
+              agent: {
+                providerId: agent.providerId,
+                mode: agent.mode,
+                ...(agent.usage && { usage: agent.usage }),
+              },
+            }),
+          })),
+          outputs: Object.fromEntries(
+            Object.entries(run.outputs).filter(([id]) => id !== 'snapshot'),
+          ),
+          transitions: run.transitions,
+          ...(run.output !== undefined && { output: run.output }),
+          ...(run.finishedAt && { finishedAt: run.finishedAt }),
+          ...(run.error && { error: run.error }),
+        }
+      : null;
+    return {
+      row: job?.decision ? { ...row, status: 'awaiting-approval' } : row,
+      requirements: task?.requirements.text ?? job?.requirements ?? '',
+      task: publicTask,
+      run: publicRun,
+      logs: job?.logs ?? [],
+      archiveCount: task?.archived.length ?? 0,
+      stages: run?.definition?.steps ?? [],
+      decision: job?.decision?.request ?? null,
+      usage: budgetUsage(run?.attempts ?? [], run?.activeMs ?? 0),
+      agents: this.#agentMetrics(run ? [run] : [], false),
+    };
+  }
+
+  async archives(id: string) {
+    const { task } = await this.#storedTask(id);
+    const records = await Promise.all(
+      task.archived.slice(-75).map((key) => this.container.archive.get(key)),
+    );
+    return records.flatMap((record) => (record ? [record.data] : []));
+  }
+
+  async diff(id: string): Promise<TaskDiff> {
+    const { task } = await this.#storedTask(id);
+    if (!task.workspace && task.options.workflow === 'review') {
+      const run = await this.container.runStore.get(task.runId);
+      const { data: snapshot } = ChangeSnapshotSchema.safeParse(run?.outputs['snapshot']);
+      if (!snapshot) throw new DashboardError(409, 'Review snapshot is not available yet');
+      return {
+        changes: { files: snapshot.files, summary: snapshot.summary },
+        diff: this.safeText(snapshot.diff),
+        truncated: snapshot.diffTruncated,
+      };
+    }
+    const { changes, diff } = await this.container.taskService.diff(id);
+    return {
+      changes,
+      diff: this.safeText(diff).slice(0, MAX_DIFF_CHARS),
+      truncated: diff.length > MAX_DIFF_CHARS,
+    };
+  }
+
+  async memory(id: string) {
+    return this.container.memory.load((await this.project(id)).root);
+  }
+
+  async proposeMemory(id: string, request: MemoryRequest) {
+    const project = await this.project(id);
+    const update = await this.container.memory.propose(project.root, {
+      ...request,
+      source: { kind: 'user', ref: 'dashboard' },
+    });
+    return this.#rememberProposal(
+      id,
+      update,
+      await this.container.memory.preview(project.root, update),
+    );
+  }
+
+  #rememberProposal(projectId: string, update: MemoryUpdate, preview: MemoryPreview) {
+    this.#memoryProposals.set(update.id, { projectId, update, preview });
+    if (this.#memoryProposals.size > 50) {
+      const oldest = this.#memoryProposals.keys().next().value;
+      if (oldest) this.#memoryProposals.delete(oldest);
+    }
+    return { update, preview };
+  }
+
+  async applyMemory(id: string, proposalId: string) {
+    const project = await this.project(id);
+    const proposal = this.#memoryProposals.get(proposalId);
+    if (proposal?.projectId !== id)
+      throw new DashboardError(409, 'Preview the edit again before applying it');
+    this.#memoryProposals.delete(proposalId);
+    const result = await this.container.memory.apply(project.root, proposal.update, {
+      approve: ({ preview }) => JSON.stringify(preview) === JSON.stringify(proposal.preview),
+    });
+    this.#notify();
+    return result;
+  }
+
+  async proposeProjectConfig(id: string) {
+    const proposal = await this.container.taskService.proposeProjectConfig(
+      (await this.project(id)).root,
+    );
+    return 'update' in proposal
+      ? this.#rememberProposal(id, proposal.update, proposal.preview)
+      : { reason: proposal.reason };
+  }
+
+  async benchmarks(): Promise<string[]> {
+    const root = path.join(this.container.home, 'benchmarks');
+    const entries = await readdir(root, { withFileTypes: true }).catch((error: unknown) => {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return [];
+      throw error;
+    });
+    const results = await Promise.all(
+      entries
+        .filter((entry) => entry.isDirectory() && /^[\w.-]+$/.test(entry.name))
+        .map(async ({ name }) => {
+          const file = await stat(path.join(root, name, RESULTS_FILE)).catch(() => undefined);
+          return file?.isFile() ? name : undefined;
+        }),
+    );
+    return results
+      .flatMap((id) => (id ? [id] : []))
+      .sort()
+      .reverse();
+  }
+
+  async benchmark(id: string, baseline?: string) {
+    if (!(await this.benchmarks()).includes(id))
+      throw new DashboardError(404, 'Benchmark not found');
+    const results = await loadResults(path.join(this.container.home, 'benchmarks', id));
+    if (!results) throw new DashboardError(404, 'Benchmark results not found');
+    return buildReport(results, baseline === undefined ? {} : { baseline });
+  }
+
+  async stop(): Promise<void> {
+    for (const job of this.#jobs.values()) {
+      if (job.settled) continue;
+      if (job.decision?.request.kind === 'workflow') job.decision.answer('defer');
+      else job.controller.abort(new Error('Dashboard is shutting down'));
+    }
+    await Promise.allSettled(
+      [...this.#jobs.values()].flatMap(({ execution }) => (execution ? [execution] : [])),
+    );
+  }
+}
+
+function metrics(runs: readonly WorkflowRunState[], byProvider: AgentMetrics[]): Metrics {
+  const values = runs
+    .flatMap((run) => (isTerminal(run.status) && run.activeMs !== undefined ? [run.activeMs] : []))
+    .sort((a, b) => a - b);
+  const mid = Math.floor(values.length / 2);
+  const medianDurationMs = values.length
+    ? ((values[mid] ?? 0) + (values[Math.floor((values.length - 1) / 2)] ?? 0)) / 2
+    : null;
+  return {
+    ...budgetUsage(
+      runs.flatMap((run) => run.attempts),
+      runs.reduce((sum, run) => sum + (run.activeMs ?? 0), 0),
+    ),
+    runs: runs.length,
+    completed: runs.filter((run) => isTerminal(run.status)).length,
+    passed: runs.filter((run) => run.status === 'succeeded').length,
+    medianDurationMs,
+    byProvider,
+  };
+}

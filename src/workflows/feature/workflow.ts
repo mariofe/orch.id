@@ -113,7 +113,7 @@ const DEFAULT_TIMEOUTS: Readonly<Record<FeatureRole | 'validation', number>> = {
   validation: 60 * 60_000,
 };
 
-const DEFAULT_AUTHOR = { name: 'codexclaude-harness', email: 'harness@localhost' };
+const DEFAULT_AUTHOR = { name: 'orch.ai', email: 'harness@localhost' };
 
 /**
  * Which stages a development workflow has. All variants share the same steps,
