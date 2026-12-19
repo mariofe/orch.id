@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 
 import type { GitClient } from '../workspace/git.js';
 import type { WorkspaceRecord } from '../workspace/manager.js';
-import type { TaskHandoff } from './types.js';
+import type { ProjectCheckout, TaskHandoff } from './types.js';
 
 /**
  * What a person needs to take a task's branch into their own Git tools. Reads local
@@ -55,4 +55,23 @@ export async function readHandoff(
       !worktreeExists || workspace.projectCheckout === true || worktreeHead === workspace.branch,
     checkedOutIsTask: checkedOut?.startsWith(branchPrefix) === true,
   };
+}
+
+/** The branch checked out in a project's own checkout; reads only. */
+export async function readCheckout(
+  git: GitClient,
+  root: string,
+  branchPrefix: string,
+): Promise<ProjectCheckout> {
+  if (!existsSync(root)) return { branch: null, commit: null, isTask: false };
+  const read = async (args: string[]) => {
+    const result = await git.run(args, { cwd: root, allowFailure: true });
+    const out = result.stdout.trim();
+    return result.exitCode === 0 && out !== '' ? out : null;
+  };
+  const [branch, commit] = await Promise.all([
+    read(['symbolic-ref', '--quiet', '--short', 'HEAD']),
+    read(['rev-parse', '--verify', '--quiet', '--short', 'HEAD']),
+  ]);
+  return { branch, commit, isTask: branch?.startsWith(branchPrefix) === true };
 }

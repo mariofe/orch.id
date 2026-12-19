@@ -63,6 +63,10 @@ checked out when the task ends. The default uses a separate worktree.
 Press `N` for a new task or `/` to search the queue. Open a task to follow its
 execution path, inspect logs, diffs, validation and review, or act on an
 approval. **Decide later** pauses an approval checkpoint so you can resume it.
+**Retry** on a failed or canceled task starts a new task with the same request,
+workflow, agents, models and base commit; the original task and its branch stay.
+The branch your project checkout is on is shown next to the project name and on
+each task, highlighted when it is detached or a task branch.
 The **Git diff** tab shows the task's branch, worktree and commit count, with
 commands to copy for opening the worktree, reviewing, merging and pushing. You
 run them yourself: the dashboard never pulls, pushes or switches branches.

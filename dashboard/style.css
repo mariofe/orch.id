@@ -2045,3 +2045,31 @@ meter::-webkit-meter-optimum-value {
 .handoff-commands small {
   color: var(--muted);
 }
+
+/* The branch checked out in the person's project */
+.checkout-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border: 1px solid var(--accent-line);
+  border-radius: 20px;
+  background: var(--accent-subtle);
+  color: var(--accent-text);
+  font-size: 12px;
+  font-weight: 630;
+  min-width: 0;
+}
+.checkout-branch code {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.checkout-branch .checkout-label {
+  color: var(--muted);
+  font-weight: 600;
+}
+.checkout-branch.warn {
+  border-color: light-dark(#e6c88f, #6b5426);
+  background: light-dark(#fdf6e7, #2e2616);
+  color: light-dark(#8a5a12, #e9c27a);
+}

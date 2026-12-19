@@ -121,6 +121,16 @@ export interface MemoryProposal {
 }
 
 export type { ArchivedOutput, BenchmarkReport, LoadedMemory, ProjectCheck, WorkflowKind };
+/** What a project's own checkout has checked out. */
+export interface ProjectCheckout {
+  /** Null when HEAD is detached (or the folder is gone). */
+  branch: string | null;
+  /** Short commit id of HEAD; null for an empty repository. */
+  commit: string | null;
+  /** The branch is a task branch (project-checkout mode), not one of the person's own. */
+  isTask: boolean;
+}
+
 /** A task branch's local Git state, for continuing in the person's own tools. */
 export interface TaskHandoff {
   branch: string;

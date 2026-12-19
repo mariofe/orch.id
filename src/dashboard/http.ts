@@ -260,6 +260,7 @@ async function api(
     if (id && action === 'memory-preview' && method === 'POST') {
       return ok(await service.proposeMemory(id, MemoryEdit.parse(await body(request))));
     }
+    if (id && action === 'checkout' && method === 'GET') return ok(await service.checkout(id));
     if (id && action === 'config-preview' && method === 'POST')
       return ok(await service.proposeProjectConfig(id));
     if (id && action === 'memory-apply' && method === 'POST') {
@@ -275,6 +276,7 @@ async function api(
     if (id && action === 'diff' && method === 'GET') return ok(await service.diff(id));
     if (id && action === 'handoff' && method === 'GET') return ok(await service.handoff(id));
     if (id && action === 'resume' && method === 'POST') return ok(await service.resume(id), 202);
+    if (id && action === 'retry' && method === 'POST') return ok(await service.retry(id), 202);
     if (id && action === 'cancel' && method === 'POST') {
       await service.cancel(id);
       return ok({ requested: true }, 202);

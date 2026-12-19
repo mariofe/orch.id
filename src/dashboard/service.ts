@@ -18,7 +18,7 @@ import { loadResults, RESULTS_FILE } from '../evaluation/results.js';
 import { PricingTable } from '../costs/pricing.js';
 import { runCostReport } from '../costs/report.js';
 import { budgetUsage } from '../orchestration/budget.js';
-import { readHandoff } from './handoff.js';
+import { readCheckout, readHandoff } from './handoff.js';
 import type { WorkflowEvent } from '../orchestration/events.js';
 import { isTerminal } from '../orchestration/state-machine.js';
 import { FileRecordStore } from '../persistence/record-store.js';
@@ -47,6 +47,7 @@ import type {
   Metrics,
   Overview,
   Project,
+  ProjectCheckout,
   TaskDetail,
   TaskDiff,
   TaskHandoff,
@@ -130,6 +131,16 @@ export class DashboardService {
     const record = await this.#projects.get(id);
     if (!record) throw new DashboardError(404, 'Project not found');
     return record.data;
+  }
+
+  /** The branch checked out in the project's own checkout. */
+  async checkout(id: string): Promise<ProjectCheckout> {
+    const project = await this.project(id);
+    return readCheckout(
+      this.container.git,
+      project.root,
+      this.container.config.workspaces.branchPrefix,
+    );
   }
 
   /** Lists the subdirectories of a directory (default: the user's home) for the project picker. */
@@ -459,6 +470,31 @@ export class DashboardService {
     );
     this.#execute(job, (hooks) => this.container.taskService.resume(id, hooks));
     return job.row;
+  }
+
+  /**
+   * Starts a new task with a failed or canceled task's request, workflow, providers,
+   * models and base commit. The original task, its branch and worktree are kept.
+   */
+  async retry(id: string): Promise<TaskRow> {
+    const { task, project } = await this.#storedTask(id);
+    const { row } = await this.detail(id);
+    if (
+      (row.status !== 'failed' && row.status !== 'canceled') ||
+      this.#jobs.get(id)?.settled === false
+    )
+      throw new DashboardError(409, 'Only failed or canceled tasks can be retried');
+    const projectCheckout =
+      task.workspace !== null && task.workspace.path === task.workspace.repositoryRoot;
+    return this.start({
+      projectId: project.id,
+      ...(task.requirements.title !== null && { title: task.requirements.title }),
+      requirements: task.requirements.text,
+      workflow: task.options.workflow,
+      base: task.baseCommit ?? task.options.base,
+      ...(projectCheckout && { projectCheckout: true }),
+      settings: { agents: task.options.agents, models: task.options.models },
+    });
   }
 
   async cancel(id: string): Promise<void> {

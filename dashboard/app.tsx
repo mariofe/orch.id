@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { CheckoutBranch } from './checkout.js';
 import type { Overview, Project, TaskRow, WorkflowKind } from '../src/dashboard/types.js';
 import { BenchmarksPage, UsagePage } from './insights.js';
 import { AddProject, MemoryPage, ProjectsPage } from './project-pages.js';
@@ -243,6 +244,9 @@ export function App() {
           <div className="breadcrumbs">
             <Icon name="folder" size={17} />
             <span>{selectedProject?.name ?? 'Workspace'}</span>
+            {selectedProject && (
+              <CheckoutBranch projectId={selectedProject.id} revision={revision} />
+            )}
             <Icon name="chevron" size={13} />
             <strong>{pageName}</strong>
             {route.taskId && (
@@ -280,6 +284,9 @@ export function App() {
                 refresh={refresh}
                 goBack={() => {
                   changePage('tasks');
+                }}
+                open={(taskId) => {
+                  changePage('tasks', taskId);
                 }}
               />
             ) : (

@@ -8,6 +8,7 @@ import type {
   TaskDetail,
   TaskDiff,
   TaskHandoff,
+  TaskRow,
 } from '../src/dashboard/types.js';
 import { ContextLeft } from './agent-context.js';
 import { rowStatus, workflowLabel } from './tasks.js';
@@ -27,6 +28,7 @@ import {
 } from './ui.js';
 import { CostBreakdown, CostRows } from './costs.js';
 import { Handoff } from './handoff.js';
+import { CheckoutBranch } from './checkout.js';
 
 const STAGE_NAMES: Record<string, string> = {
   'final-approval': 'Approval',
@@ -53,11 +55,14 @@ export function DetailPage({
   revision,
   refresh,
   goBack,
+  open,
 }: {
   id: string;
   revision: number;
   refresh: () => void;
   goBack: () => void;
+  /** Shows another task, e.g. the one a retry started. */
+  open: (taskId: string) => void;
 }) {
   const resource = useResource<TaskDetail>(`/tasks/${encodeURIComponent(id)}`, revision);
   const [tab, setTab] = useState<(typeof TABS)[number]>('Overview');
@@ -67,8 +72,13 @@ export function DetailPage({
     setError('');
     setBusy(true);
     try {
-      await api(`/tasks/${encodeURIComponent(id)}/${action}`, 'POST', value);
+      const result = await api<TaskRow>(
+        `/tasks/${encodeURIComponent(id)}/${action}`,
+        'POST',
+        value,
+      );
       refresh();
+      if (action === 'retry') open(result.taskId);
     } catch (problem) {
       setError(messageOf(problem));
     } finally {
@@ -107,10 +117,11 @@ export function DetailPage({
               <Icon name="clock" size={14} /> {shortDate(row.updatedAt)}
             </span>
             {row.branch && (
-              <span>
-                <Icon name="branch" size={15} /> <code>{row.branch}</code>
+              <span title="The task's branch">
+                <Icon name="branch" size={15} /> Task <code>{row.branch}</code>
               </span>
             )}
+            <CheckoutBranch projectId={row.projectId} revision={revision} label="You're on" />
           </div>
         </div>
         <div className="action-group">
@@ -127,6 +138,20 @@ export function DetailPage({
               <Icon name="play" size={16} /> Resume
             </button>
           )}
+          {row.activity === 'finished' &&
+            (row.status === 'failed' || row.status === 'canceled') && (
+              <button
+                className="button primary"
+                type="button"
+                disabled={busy}
+                title="Start a new task with the same request, workflow, agents, models and base commit. This task and its branch are kept."
+                onClick={() => {
+                  void act('retry');
+                }}
+              >
+                <Icon name="refresh" size={15} /> Retry
+              </button>
+            )}
           {row.activity !== 'finished' && (
             <button
               className="button"
