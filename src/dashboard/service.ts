@@ -15,6 +15,8 @@ import type { TokenUsage } from '../core/agent/response.js';
 import { HarnessError } from '../core/errors.js';
 import { buildReport } from '../evaluation/report.js';
 import { loadResults, RESULTS_FILE } from '../evaluation/results.js';
+import { PricingTable } from '../costs/pricing.js';
+import { runCostReport } from '../costs/report.js';
 import { budgetUsage } from '../orchestration/budget.js';
 import type { WorkflowEvent } from '../orchestration/events.js';
 import { isTerminal } from '../orchestration/state-machine.js';
@@ -91,6 +93,7 @@ export class DashboardService {
   readonly #listeners = new Set<(taskId: string | null) => void>();
   readonly #sanitize = new ContextSanitizer();
   readonly #userHome: string;
+  readonly #pricing: PricingTable;
   readonly #searchLimits: Partial<SearchLimits>;
 
   constructor(
@@ -99,6 +102,7 @@ export class DashboardService {
   ) {
     this.#userHome = path.resolve(options.userHome ?? os.homedir());
     this.#searchLimits = options.searchLimits ?? {};
+    this.#pricing = new PricingTable(container.config.pricing);
     this.#projects = new FileRecordStore(path.join(container.home, 'dashboard', 'projects'), {
       schema: ProjectSchema,
     });
@@ -602,7 +606,7 @@ export class DashboardService {
       if (agent.type === 'diagnostic')
         this.#log(job, event.stepId, agent.providerId, agent.message, agent.level);
       if (agent.type === 'tool-call')
-        this.#log(job, event.stepId, agent.providerId, `Tool: ${agent.toolName}`);
+        this.#log(job, event.stepId, agent.providerId, `Tool: ${agent.toolName}`, 'tool');
       if (
         agent.type === 'completed' &&
         agent.response.output &&
@@ -725,6 +729,7 @@ export class DashboardService {
       stages: run?.definition?.steps ?? [],
       decision: job?.decision?.request ?? null,
       usage: budgetUsage(run?.attempts ?? [], run?.activeMs ?? 0),
+      costs: run ? runCostReport(run, this.#pricing) : null,
       agents: this.#agentMetrics(run ? [run] : [], false),
     };
   }

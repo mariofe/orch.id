@@ -4,6 +4,7 @@ import type {
   ArchivedOutput,
   Decision,
   DecisionRequest,
+  LogLine,
   TaskDetail,
   TaskDiff,
 } from '../src/dashboard/types.js';
@@ -21,9 +22,9 @@ import {
   shortDate,
   Status,
   timestamp,
-  usd,
   useResource,
 } from './ui.js';
+import { CostBreakdown, CostRows } from './costs.js';
 
 const STAGE_NAMES: Record<string, string> = {
   'final-approval': 'Approval',
@@ -386,13 +387,18 @@ function TaskOverview({ detail }: { detail: TaskDetail }) {
                 : '—'}
             </dd>
           </div>
-          <div>
-            <dt>Reported cost</dt>
-            <dd>
-              {usage.agentAttempts > usage.attemptsWithoutCost ? usd.format(usage.costUsd) : '—'}
-            </dd>
-          </div>
+          {detail.costs ? (
+            <CostRows costs={detail.costs} />
+          ) : (
+            <div>
+              <dt>Run cost</dt>
+              <dd>—</dd>
+            </div>
+          )}
         </dl>
+        {detail.costs && detail.costs.total.agentCalls > 0 && (
+          <CostBreakdown costs={detail.costs} />
+        )}
         {detail.agents.length > 0 && (
           <>
             <h3>Est. context tokens left</h3>
@@ -423,6 +429,37 @@ function TaskOverview({ detail }: { detail: TaskDetail }) {
           </div>
         )}
       </section>
+    </div>
+  );
+}
+
+function groupLogs(logs: readonly LogLine[]): [LogLine, ...LogLine[]][] {
+  const groups: [LogLine, ...LogLine[]][] = [];
+  for (const log of logs) {
+    const previous = groups.at(-1);
+    if (
+      log.level === 'tool' &&
+      previous?.[0].level === 'tool' &&
+      previous[0].step === log.step &&
+      previous[0].source === log.source &&
+      previous[0].text === log.text
+    ) {
+      previous.push(log);
+    } else {
+      groups.push([log]);
+    }
+  }
+  return groups;
+}
+
+function LogEntry({ log }: { log: LogLine }) {
+  return (
+    <div className={`log-line log-${log.level}`}>
+      <time>{timestamp(log.time)}</time>
+      <span>
+        {log.source} / {log.step}
+      </span>
+      <pre>{log.text}</pre>
     </div>
   );
 }
@@ -476,15 +513,22 @@ function Activity({ detail }: { detail: TaskDetail }) {
         </div>
         <div className="terminal" role="log" aria-label="Execution log" tabIndex={0} ref={ref}>
           {logs.length ? (
-            logs.map((log) => (
-              <div key={log.id} className={`log-line log-${log.level}`}>
-                <time>{timestamp(log.time)}</time>
-                <span>
-                  {log.source} / {log.step}
-                </span>
-                <pre>{log.text}</pre>
-              </div>
-            ))
+            groupLogs(logs).map(([first, ...rest]) =>
+              rest.length ? (
+                <details key={first.id} className="log-group">
+                  <summary>
+                    <time>{timestamp(first.time)}</time> {first.source} / {first.step} {first.text}{' '}
+                    × {rest.length + 1}
+                  </summary>
+                  <LogEntry log={first} />
+                  {rest.map((log) => (
+                    <LogEntry key={log.id} log={log} />
+                  ))}
+                </details>
+              ) : (
+                <LogEntry key={first.id} log={first} />
+              ),
+            )
           ) : (
             <div className="empty-log">
               No live events. Recorded attempts and outputs appear below.

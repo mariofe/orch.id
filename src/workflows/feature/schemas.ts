@@ -13,8 +13,14 @@ import { ApprovalDecisionSchema } from '../workflow.js';
 
 /** Non-empty text of at most `max` characters. */
 export const text = (max: number) =>
-  z.string().refine((s) => s.trim().length > 0 && s.length <= max, {
-    error: `must be non-empty and at most ${String(max)} characters`,
+  z.string().superRefine((value, ctx) => {
+    if (value.trim().length === 0)
+      ctx.addIssue({ code: 'custom', message: 'must contain non-whitespace text' });
+    else if (value.length > max)
+      ctx.addIssue({
+        code: 'custom',
+        message: `must be at most ${max} characters (received ${value.length})`,
+      });
   });
 export const shortText = (max: number) =>
   z.string().refine((s) => s.length <= max, { error: `at most ${String(max)} characters` });

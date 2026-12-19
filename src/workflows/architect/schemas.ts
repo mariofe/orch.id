@@ -9,6 +9,8 @@ import { shortText, text } from '../feature/schemas.js';
  */
 
 export const DECISION_ID = /^DEC-[1-9][0-9]?$/;
+export const ARCHITECT_CONTEXT_MAX = 4000;
+export const ARCHITECT_SUMMARY_MAX = 4000;
 
 export const ArchitectureDecisionSchema = z.object({
   /** `DEC-1`, `DEC-2`, … */
@@ -22,9 +24,9 @@ export const ArchitectureDecisionSchema = z.object({
 export const ArchitectureProposalSchema = z
   .object({
     title: text(200),
-    summary: text(4000),
+    summary: text(ARCHITECT_SUMMARY_MAX),
     /** Current state and constraints found in the repository. */
-    context: text(4000),
+    context: text(ARCHITECT_CONTEXT_MAX),
     decisions: z.array(ArchitectureDecisionSchema).min(1).max(20),
     components: z
       .array(
@@ -76,7 +78,7 @@ export const CONCERN_SEVERITIES = ['blocker', 'major', 'minor'] as const;
 export const CritiqueSchema = z
   .object({
     verdict: z.enum(['sound', 'revise']),
-    summary: text(4000),
+    summary: text(ARCHITECT_SUMMARY_MAX),
     concerns: z
       .array(
         z.object({

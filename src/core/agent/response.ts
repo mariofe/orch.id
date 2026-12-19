@@ -1,13 +1,22 @@
+import type { ModelUsage, SessionUsageTotals, UsageAttribution, UsageBilling } from './usage.js';
 import type { AgentErrorInfo } from './errors.js';
 
 export type AgentExecutionStatus = 'succeeded' | 'failed' | 'timed-out' | 'canceled';
 
 export interface TokenUsage {
+  /** Input tokens including cache reads and writes. */
   readonly inputTokens: number;
   readonly outputTokens: number;
   readonly cacheReadInputTokens?: number;
   readonly cacheCreationInputTokens?: number;
+  /** This call's own cost: never a session total (see `session`, `attributeSessionUsage`). */
   readonly costUsd?: number;
+  /** This call's usage per model, when the provider breaks it down. */
+  readonly models?: readonly ModelUsage[];
+  /** Session-wide totals as the provider reported them; used to attribute later calls. */
+  readonly session?: SessionUsageTotals;
+  readonly attribution?: UsageAttribution;
+  readonly billing?: UsageBilling;
   /** Context window for the model that reported this usage, when available. */
   readonly contextWindowTokens?: number;
   /** Usage of the last turn when the counts above include multiple agents. */

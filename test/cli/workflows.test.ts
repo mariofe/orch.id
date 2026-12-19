@@ -369,6 +369,12 @@ describe('harness architect', () => {
     ]);
     expect(a.calls.every((c) => c.request.mode === 'read-only')).toBe(true);
     expect(a.calls.every((c) => c.request.sessionId === undefined)).toBe(true);
+    expect(a.calls[0]?.request.prompt).toContain(
+      'Keep context non-empty and at most 4000 characters.',
+    );
+    expect(a.calls[2]?.request.prompt).toContain(
+      'Keep context non-empty and at most 4000 characters.',
+    );
     // The critic sees the proposal, the revising architect sees the critique.
     expect(a.calls[1]?.request.prompt).toContain('Greeting service v1');
     expect(a.calls[2]?.request.prompt).toContain('Missing input validation.');

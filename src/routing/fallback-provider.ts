@@ -244,10 +244,20 @@ function addUsage(a: TokenUsage | undefined, b: TokenUsage | undefined): TokenUs
     a.costUsd === undefined && b.costUsd === undefined
       ? undefined
       : (a.costUsd ?? 0) + (b.costUsd ?? 0);
+  const cacheRead = (a.cacheReadInputTokens ?? 0) + (b.cacheReadInputTokens ?? 0);
+  const cacheCreation = (a.cacheCreationInputTokens ?? 0) + (b.cacheCreationInputTokens ?? 0);
+  const models = [...(a.models ?? []), ...(b.models ?? [])];
+  // Each candidate ran its own fresh session, so their costs are separate calls and add up.
+  // Only the last candidate's session continues; its reported totals are kept for attribution.
   return {
     inputTokens: a.inputTokens + b.inputTokens,
     outputTokens: a.outputTokens + b.outputTokens,
+    ...(cacheRead > 0 && { cacheReadInputTokens: cacheRead }),
+    ...(cacheCreation > 0 && { cacheCreationInputTokens: cacheCreation }),
     ...(cost !== undefined && { costUsd: cost }),
+    ...(models.length > 0 && { models }),
+    ...(b.session && { session: b.session }),
+    ...((b.billing ?? a.billing) && { billing: b.billing ?? a.billing }),
   };
 }
 

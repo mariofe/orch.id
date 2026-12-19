@@ -3,6 +3,7 @@ import type { ProviderHealth } from '../core/agent/provider.js';
 import type { BenchmarkReport } from '../evaluation/report.js';
 import type { MemoryOperationInput, MemoryUpdate } from '../memory/updates.js';
 import type { LoadedMemory, MemoryPreview } from '../memory/store.js';
+import type { RunCostReport } from '../costs/report.js';
 import type { BudgetUsage } from '../orchestration/budget.js';
 import type { WorkflowRunState } from '../persistence/run-store.js';
 import type { ValidationApprovalRequest } from '../validation/authorization.js';
@@ -11,6 +12,7 @@ import type { ProjectCheck, TaskSummary } from '../workflows/tasks.js';
 import type { ChangeSummary, FileChange } from '../workspace/changes.js';
 
 export type { DirectoryEntry, DirectoryListing, RepositorySearch } from './directories.js';
+export type { ModelCostLine, RunCostReport } from '../costs/report.js';
 
 export interface Project {
   id: string;
@@ -52,7 +54,7 @@ export interface LogLine {
   step: string;
   source: string;
   text: string;
-  level: 'info' | 'output' | 'warn';
+  level: 'info' | 'output' | 'warn' | 'tool';
 }
 
 export interface TaskDetail {
@@ -68,6 +70,8 @@ export interface TaskDetail {
   decision: DecisionRequest | null;
   stages: NonNullable<NonNullable<WorkflowRunState['definition']>['steps']>;
   usage: BudgetUsage;
+  /** Run and session costs, checked against the pricing table; null before the run starts. */
+  costs: RunCostReport | null;
   agents: AgentMetrics[];
 }
 

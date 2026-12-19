@@ -8,6 +8,7 @@ import { executeAgent } from '../core/agent/execute.js';
 import type { AgentProvider } from '../core/agent/provider.js';
 import type { AgentRegistry } from '../core/agent/registry.js';
 import type { AgentResponse } from '../core/agent/response.js';
+import { attributeSessionUsage, type SessionUsageTotals } from '../core/agent/usage.js';
 import type { Logger } from '../core/logger.js';
 import {
   budgetUsage,
@@ -1029,11 +1030,20 @@ class WorkflowRun<TInput, TOutput> {
     if (response.sessionId !== undefined) {
       this.#sessions[step.id] = { providerId: provider.id, sessionId: response.sessionId };
     }
+    // A resumed session can report totals that include its earlier calls: record only
+    // what this attempt added, so summing attempts never counts a session twice.
+    const resumed = session?.providerId === provider.id ? session.sessionId : undefined;
+    const usage =
+      response.usage &&
+      attributeSessionUsage(
+        response.usage,
+        resumed === undefined ? undefined : this.#sessionTotals(resumed),
+      );
     const agent: StepAttemptRecord['agent'] = {
       providerId: provider.id,
       mode: step.mode,
       ...(response.sessionId !== undefined && { sessionId: response.sessionId }),
-      ...(response.usage && { usage: response.usage }),
+      ...(usage && { usage }),
     };
 
     if (response.status !== 'succeeded') {
@@ -1320,6 +1330,15 @@ class WorkflowRun<TInput, TOutput> {
 
   #activeMs(): number {
     return this.#activeBefore + Math.max(0, this.deps.now().getTime() - this.#activatedAt);
+  }
+
+  /** Session totals reported by the latest earlier attempt in this session, if any. */
+  #sessionTotals(sessionId: string): SessionUsageTotals | undefined {
+    for (let index = this.#attempts.length - 1; index >= 0; index--) {
+      const agent = this.#attempts[index]?.agent;
+      if (agent?.sessionId === sessionId && agent.usage?.session) return agent.usage.session;
+    }
+    return undefined;
   }
 
   #usage(): BudgetUsage {

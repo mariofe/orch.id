@@ -15,6 +15,8 @@ import {
 } from '../workflow.js';
 import { proposalMarkdown } from './format.js';
 import {
+  ARCHITECT_CONTEXT_MAX,
+  ARCHITECT_SUMMARY_MAX,
   ArchitectInputSchema,
   ArchitectResultSchema,
   ArchitectureProposalSchema,
@@ -81,7 +83,22 @@ export function createArchitectWorkflow(options: ArchitectWorkflowOptions = {}) 
   const prompt =
     (role: AgentRole, stage: 'propose' | 'critique' | 'revise') =>
     async (ctx: StepContext<ArchitectInput>): Promise<AgentPrompt> => {
+      const fieldLimits = [
+        `Keep summary non-empty and at most ${ARCHITECT_SUMMARY_MAX} characters.`,
+      ];
+      if (stage !== 'critique')
+        fieldLimits.push(
+          `Keep context non-empty and at most ${ARCHITECT_CONTEXT_MAX} characters. Summarize the current architecture and relevant constraints there. Put supporting detail in decisions, components, risks, and steps.`,
+        );
       const items: ContextItem[] = [
+        {
+          id: 'architect:output-limits',
+          category: 'role-instructions',
+          source: 'harness',
+          origin: 'harness',
+          required: true,
+          content: fieldLimits.join('\n'),
+        },
         {
           id: 'task:requirements',
           category: 'task-requirements',

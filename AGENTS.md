@@ -102,6 +102,8 @@ src/
                     seeded order), report.ts (aggregation, verdicts), markdown.ts,
                     judge.ts (optional supplementary LLM judge), prepare.ts
                     (authorization, static suite checks, environment)
+  costs/            pricing.ts (pricing table schema and defaults, checkCost), report.ts
+                    (runCostReport: run vs. session totals, per-model breakdown)
   workspace/        git.ts (GitClient, forbidden subcommands), repository.ts (detect, status),
                     changes.ts (changed files, diff, line counts), manager.ts
                     (WorkspaceManager), lifecycle.ts (port used by the engine)
@@ -123,6 +125,7 @@ test/               Vitest tests, mirroring src/
 docs/providers.md   Provider setup, permissions, limitations: READ before touching adapters
 docs/routing.md     Categories, rules, classifier, fallbacks, budgets (user documentation)
 docs/evaluation.md  Benchmark suites, strategies, isolation, metrics (user documentation)
+docs/costs.md       Session cost attribution, pricing table, cost display (user documentation)
 docs/spikes/        Superseded pre-project prototypes; not compiled, safe to delete
 ```
 
@@ -175,6 +178,15 @@ Everything outside `src/providers/` uses only these types. No provider-specific 
   (`providerId`, timeout vs. cancel), validates and types structured output
   (`INVALID_OUTPUT` on mismatch), and emits stamped events. Listener exceptions are
   isolated. Don't call `provider.run` directly outside tests.
+- **Usage is per call** (`usage.ts`). `TokenUsage.costUsd` and the token counts are
+  what one call added. A provider whose CLI reports session-wide totals (Claude Code's
+  `total_cost_usd` and `modelUsage`, restored on `--resume`) puts them in
+  `usage.session`. It reports the call's own usage when the CLI gives it
+  (`model_usage_since_last_result`, `attribution: 'provider'`); otherwise the engine
+  attributes resumed calls with `attributeSessionUsage` against the session's previous
+  totals. Never sum `session` totals, and never put a session total in `costUsd`
+  without `session`. Each attempt records `models` (per-model counts) and `billing`
+  (`api-key` | `subscription`) when the provider reports them.
 - **`AgentExecutionEvent`** (`events.ts`): `started`, then provider events (`session`,
   `text`, `tool-call`, `usage`, `diagnostic`), then `completed`. Each carries
   `providerId` and `timestamp`. Events emitted after completion are dropped.

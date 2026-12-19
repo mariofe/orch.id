@@ -7,3 +7,4 @@ export * from './registry.js';
 export * from './request.js';
 export type * from './response.js';
 export * from './session.js';
+export * from './usage.js';

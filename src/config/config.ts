@@ -7,6 +7,7 @@ import { CompactionConfigSchema } from '../context/compaction.js';
 import { AGENT_ROLES, CONTEXT_CATEGORIES } from '../context/types.js';
 
 import { ConfigError } from '../core/errors.js';
+import { PricingConfigSchema } from '../costs/pricing.js';
 import { RoutingConfigSchema } from '../routing/config.js';
 import {
   defaultHarnessHome,
@@ -142,6 +143,8 @@ export const HarnessConfigSchema = z.strictObject({
   workflows: WorkflowsSettingsSchema.default({}),
   /** Task categories, provider fallbacks, availability, classifier and budgets (docs/routing.md). */
   routing: RoutingConfigSchema.prefault({}),
+  /** Token prices used to check provider-reported costs (docs/costs.md). */
+  pricing: PricingConfigSchema.prefault({}),
   providers: z
     .strictObject({
       'claude-code': ClaudeCodeConfigSchema.prefault({}),

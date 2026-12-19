@@ -1188,6 +1188,15 @@ td small,
 .log-line time {
   color: #acb1ce;
 }
+.log-group summary {
+  padding: 5px 0;
+  border-bottom: 1px solid #ffffff0e;
+  cursor: pointer;
+  font: 11px/1.6 var(--mono);
+}
+.log-group time {
+  color: #acb1ce;
+}
 .log-line > span {
   color: #b6b3ef;
   overflow-wrap: anywhere;
@@ -1869,4 +1878,120 @@ meter::-webkit-meter-optimum-value {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+.cost-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.cost-warning {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--amber-line);
+  background: var(--amber-tint);
+  color: var(--amber);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.cost-breakdown {
+  margin-top: 10px;
+  font-size: 12px;
+}
+.cost-breakdown summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0;
+  color: var(--muted);
+  font-weight: 600;
+  list-style: none;
+}
+.cost-breakdown summary::-webkit-details-marker {
+  display: none;
+}
+.cost-breakdown summary svg {
+  transition: transform 0.15s;
+}
+.cost-breakdown[open] summary svg {
+  transform: rotate(90deg);
+}
+.cost-breakdown h3 {
+  margin: 12px 0 2px;
+  font-size: 12px;
+}
+.cost-scope {
+  display: inline-flex;
+  margin: 4px 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  overflow: hidden;
+}
+.cost-scope button {
+  border: 0;
+  background: transparent;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.cost-scope button.active {
+  background: var(--accent-tint);
+  color: var(--accent-text);
+}
+.cost-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 4px 0 6px;
+  font-variant-numeric: tabular-nums;
+}
+.cost-table th,
+.cost-table td {
+  padding: 5px 4px;
+  border-bottom: 1px solid var(--line-soft);
+  text-align: right;
+  font-size: 11px;
+  font-weight: 500;
+  vertical-align: top;
+}
+.cost-table thead th {
+  color: var(--muted);
+  font-weight: 600;
+}
+.cost-table th:first-child {
+  text-align: left;
+}
+.cost-table tbody th code {
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.cost-table small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+}
+.cost-table small.cost-warning {
+  display: inline-flex;
+  color: var(--amber);
+}
+.cost-note {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.cost-note.warn {
+  color: var(--amber-ink);
+}
+.cost-table-wrap {
+  overflow-x: auto;
+}
+.cost-table tbody th code {
+  word-break: break-all;
+}
+.cost-warning.icon-only {
+  padding: 1px 3px;
 }
