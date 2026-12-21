@@ -105,8 +105,10 @@ export interface WorkflowWorkspaceOptions {
   /** Explicit base commit-ish (SHA, branch, tag, `HEAD`); resolved once. */
   readonly base: string;
   readonly taskId?: string;
-  /** Used for the generated task id. Default: the workflow id. */
+  /** Used for the generated task id and the branch name. Default: the workflow id. */
   readonly description?: string;
+  /** Branch type, e.g. `feature` or `bugfix`. */
+  readonly branchType?: string;
   /** Default `remove-if-unchanged`. Failed and canceled runs always keep theirs. */
   readonly cleanup?: WorkspaceCleanupPolicy;
   /** Opt in to a new task branch checked out in the project directory. */
@@ -532,11 +534,12 @@ export class WorkflowEngine {
     if (!lifecycle) {
       throw new WorkflowError('CONFIGURATION_ERROR', 'The engine has no workspace manager');
     }
-    const { repository, base, taskId, description } = options.workspace;
+    const { repository, base, taskId, description, branchType } = options.workspace;
     const request = {
       repository,
       base,
       description: description ?? workflow.id,
+      ...(branchType !== undefined && { branchType }),
       ...(taskId !== undefined && { taskId }),
     };
     const created = await (create ? create(request) : lifecycle.create(request));

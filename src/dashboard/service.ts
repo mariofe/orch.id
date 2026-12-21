@@ -151,10 +151,8 @@ export class DashboardService {
   /** The branch checked out in the project's own checkout. */
   async checkout(id: string): Promise<ProjectCheckout> {
     const project = await this.project(id);
-    return readCheckout(
-      this.container.git,
-      project.root,
-      this.container.config.workspaces.branchPrefix,
+    return readCheckout(this.container.git, project.root, (branch) =>
+      this.container.workspaces.isTaskBranch(project.root, branch),
     );
   }
 
@@ -899,10 +897,8 @@ export class DashboardService {
     const { task } = await this.#storedTask(id);
     const workspace = task.workspace && (await this.container.workspaces.get(task.taskId));
     if (!workspace) throw new DashboardError(409, 'This task has no branch to hand off');
-    return readHandoff(
-      this.container.git,
-      workspace,
-      this.container.config.workspaces.branchPrefix,
+    return readHandoff(this.container.git, workspace, (branch) =>
+      this.container.workspaces.isTaskBranch(workspace.repositoryRoot, branch),
     );
   }
 

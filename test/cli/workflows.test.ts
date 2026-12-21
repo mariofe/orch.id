@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { branchHash } from '../../src/workspace/branch-name.js';
 import { useGitSandbox } from '../workspace/git-repo.js';
 import { REQUEST_CHANGES } from '../workflows/feature/fixtures.js';
 import {
@@ -34,7 +35,9 @@ describe('harness quick', () => {
     const taskId = taskIdFrom(result.out);
     expect(a.calls[0]?.request.workingDirectory).toBe(repo.root);
     // The task branch is checked out in the user's repository, committed and clean.
-    expect(await repo.sh(['branch', '--show-current'])).toBe(`harness/${taskId}`);
+    // Named for the work: type, a few words of the request, a hash of the task id.
+    const branch = `chore/greet-people-name-${branchHash(taskId)}`;
+    expect(await repo.sh(['branch', '--show-current'])).toBe(branch);
     expect(await repo.sh(['status', '--porcelain'])).toBe('');
     expect(await repo.read('src/greet.mjs')).toBe(GOOD);
     expect(await repo.sh(['worktree', 'list', '--porcelain'])).not.toContain('worktrees/');
@@ -42,7 +45,7 @@ describe('harness quick', () => {
     const git = (...args: string[]) =>
       execFileSync('git', ['-C', repo.root, ...args], { stdio: 'pipe' });
     git('switch', 'main');
-    git('switch', `harness/${taskId}`);
+    git('switch', branch);
 
     // Still on the task branch: the next task gets a worktree and says why.
     const next = await run(['quick', 'Another change']);

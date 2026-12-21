@@ -4,6 +4,9 @@ import type { GitClient } from '../workspace/git.js';
 import type { WorkspaceRecord } from '../workspace/manager.js';
 import type { ProjectCheckout, TaskHandoff } from './types.js';
 
+/** Whether a branch was created for a task (`WorkspaceManager.isTaskBranch`). */
+export type TaskBranchCheck = (branch: string) => Promise<boolean>;
+
 /**
  * What a person needs to take a task's branch into their own Git tools. Reads local
  * repository state only: no fetch, nothing that contacts a remote or changes a ref,
@@ -12,7 +15,7 @@ import type { ProjectCheckout, TaskHandoff } from './types.js';
 export async function readHandoff(
   git: GitClient,
   workspace: WorkspaceRecord,
-  branchPrefix: string,
+  isTaskBranch: TaskBranchCheck,
 ): Promise<TaskHandoff> {
   const repo = workspace.repositoryRoot;
   const ref = `refs/heads/${workspace.branch}`;
@@ -34,6 +37,7 @@ export async function readHandoff(
       ? quiet(['symbolic-ref', '--quiet', '--short', 'HEAD'], workspace.path)
       : Promise.resolve(null),
   ]);
+  const checkedOutBranch = checkedOut === null || checkedOut === '' ? null : checkedOut;
   const commits =
     tip === null ? null : await quiet(['rev-list', '--count', `${workspace.baseCommit}..${tip}`]);
   return {
@@ -50,10 +54,10 @@ export async function readHandoff(
     uncommittedFiles: status === null ? null : status.split('\n').filter(Boolean).length,
     remotes: remotes === null ? [] : remotes.split('\n').filter(Boolean),
     upstream: upstream === null || upstream === '' ? null : upstream,
-    checkedOutBranch: checkedOut === null || checkedOut === '' ? null : checkedOut,
+    checkedOutBranch,
     worktreeOnBranch:
       !worktreeExists || workspace.projectCheckout === true || worktreeHead === workspace.branch,
-    checkedOutIsTask: checkedOut?.startsWith(branchPrefix) === true,
+    checkedOutIsTask: checkedOutBranch !== null && (await isTaskBranch(checkedOutBranch)),
   };
 }
 
@@ -61,7 +65,7 @@ export async function readHandoff(
 export async function readCheckout(
   git: GitClient,
   root: string,
-  branchPrefix: string,
+  isTaskBranch: TaskBranchCheck,
 ): Promise<ProjectCheckout> {
   if (!existsSync(root)) return { branch: null, commit: null, isTask: false };
   const read = async (args: string[]) => {
@@ -73,5 +77,5 @@ export async function readCheckout(
     read(['symbolic-ref', '--quiet', '--short', 'HEAD']),
     read(['rev-parse', '--verify', '--quiet', '--short', 'HEAD']),
   ]);
-  return { branch, commit, isTask: branch?.startsWith(branchPrefix) === true };
+  return { branch, commit, isTask: branch !== null && (await isTaskBranch(branch)) };
 }

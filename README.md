@@ -71,8 +71,11 @@ harness fix "The date picker shows yesterday for users east of UTC"
 ```
 
 Nothing is merged or pushed for you. Every code-changing task works on its own
-branch (`harness/<task>`) and commits its work there, with a message describing the
-change (title, plan summary, what the agent changed, files).
+branch, named for the work: `<type>/<two or three words>-<hash>`, e.g.
+`feature/retry-button-dashboard-3f9a2c1` or `bugfix/date-picker-shows-0b7e4d2`. The
+type comes from the task's category (`feature`, `bugfix`, `test`, `chore`), the words
+from your request, and the hash from the task id. The task commits its work there, with a
+message describing the change (title, plan summary, what the agent changed, files).
 
 By default the branch is created and **checked out in your repository**, and stays
 checked out when the task ends: your IDE shows it, and you can switch away and back
@@ -517,10 +520,11 @@ await workspaces.remove(ws.taskId, { approve: async (req) => askUser(req) });
 Config (global `config.json`):
 
 ```json
-{ "workspaces": { "root": "/path/outside/repos", "branchPrefix": "harness/" } }
+{ "workspaces": { "root": "/path/outside/repos" } }
 ```
 
-The default root is `~/.codexclaude-harness/worktrees`.
+The default root is `~/.codexclaude-harness/worktrees`. To name task branches by task
+id instead (`harness/<task>`, the old naming), set `"branchPrefix": "harness/"`.
 
 ### Validation
 

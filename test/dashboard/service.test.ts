@@ -8,6 +8,7 @@ import { acceptDashboardRequest, createDashboardServer } from '../../src/dashboa
 import { MockAgentProvider } from '../../src/providers/mock/mock-provider.js';
 import { DashboardService } from '../../src/dashboard/service.js';
 import { agents, cli, makeProject, REVISE, useHarnessHomes } from '../cli/harness.js';
+import { branchHash } from '../../src/workspace/branch-name.js';
 import { useGitSandbox } from '../workspace/git-repo.js';
 
 const { createRepo } = useGitSandbox();
@@ -121,7 +122,9 @@ describe('dashboard task and project integration', () => {
         const { diff } = await dashboard.diff(row.taskId);
         expect(diff).toContain('src/greet.mjs');
         if (projectCheckout) {
-          expect(await repo.sh(['branch', '--show-current'])).toBe(`harness/${row.taskId}`);
+          expect(await repo.sh(['branch', '--show-current'])).toBe(
+            `feature/update-greeting-${branchHash(row.taskId)}`,
+          );
           expect((await dashboard.detail(row.taskId)).task?.workspace?.path).toBe(repo.root);
           await expect(
             repo.manager().withProjectCheckout(repo.root, () => Promise.resolve()),
@@ -179,7 +182,9 @@ describe('dashboard task and project integration', () => {
         expect(cliStatus.out).toContain(row.taskId);
         expect(await repo.sh(['status', '--porcelain'])).toBe('');
         if (projectCheckout) {
-          expect(await repo.sh(['branch', '--show-current'])).toBe(`harness/${row.taskId}`);
+          expect(await repo.sh(['branch', '--show-current'])).toBe(
+            `feature/update-greeting-${branchHash(row.taskId)}`,
+          );
           // The task's work is one commit with a descriptive message.
           expect(await repo.sh(['log', '-1', '--format=%B'])).toContain('M src/greet.mjs');
         }

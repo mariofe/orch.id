@@ -62,14 +62,19 @@ export const HarnessConfigSchema = z.strictObject({
        * target repository. Default: ~/.codexclaude-harness/worktrees.
        */
       root: z.string().min(1).optional(),
-      /** Prefix of task branches. */
+      /**
+       * Unset (default): task branches are named for the work, e.g.
+       * `feature/retry-button-dashboard-3f9a2c1` or `bugfix/login-redirect-0b7e4d2`
+       * (type, two or three words of the request, a hash of the task id).
+       * Set, e.g. `"harness/"`: task branches are `<branchPrefix><taskId>`.
+       */
       branchPrefix: z
         .string()
         .regex(
           /^[A-Za-z0-9][A-Za-z0-9._/-]*\/$/,
           'must end with "/" and contain only [A-Za-z0-9._/-]',
         )
-        .default('harness/'),
+        .optional(),
       /** Path or name of the git executable. */
       gitExecutable: z.string().min(1).default('git'),
       /**

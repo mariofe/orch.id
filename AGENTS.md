@@ -419,8 +419,12 @@ caller and cancellation is supported for live graphs.
 
 ### 10. Git workspaces (`src/workspace/`)
 
-Each task can run in its own Git worktree on its own branch
-(`<branchPrefix><taskId>`, default `harness/`). **Worktrees isolate changes; they are
+Each task can run in its own Git worktree on its own branch. By default it is named
+for the work, `<type>/<words>-<hash>` (`workspace/branch-name.ts`: the type from the
+routed category or the workflow, two or three words of the request, seven hex of
+sha256(task id)), built from data, never by asking an agent. With `branchPrefix` set it
+is `<branchPrefix><taskId>`. Since task branches have no common prefix, "is this a task
+branch" is answered from workspace records (`isTaskBranch`), never by the name. **Worktrees isolate changes; they are
 not a security sandbox.** The agent's own permission mode is the only access control,
 and refs, objects and config are shared with the main repository.
 

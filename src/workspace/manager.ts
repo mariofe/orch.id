@@ -15,6 +15,7 @@ import {
   type ChangeSummary,
   type WorkingSnapshot,
 } from './changes.js';
+import { BRANCH_TYPE_PATTERN, taskBranchName } from './branch-name.js';
 import type { GitClient } from './git.js';
 import type {
   WorkspaceCleanupPolicy,
@@ -101,6 +102,12 @@ export interface CreateWorkspaceOptions {
   /** Optional id; generated from `description` and time otherwise. */
   readonly taskId?: string;
   readonly description?: string;
+  /**
+   * Branch type, e.g. `feature` or `bugfix` (default `task`). The branch is
+   * `<type>/<two or three words of the description>-<hash>`, unless the
+   * manager has a `branchPrefix`.
+   */
+  readonly branchType?: string;
 }
 
 export interface CreatedWorkspace {
@@ -135,8 +142,11 @@ export interface WorkspaceManagerOptions {
   readonly git: GitClient;
   /** Absolute directory for worktrees and their metadata; outside any repository. */
   readonly root: string;
-  /** Default `harness/`. */
-  readonly branchPrefix?: string;
+  /**
+   * When set, task branches are `<branchPrefix><taskId>` (e.g. `bench/…`).
+   * Default: descriptive `<type>/<words>-<hash>` names.
+   */
+  readonly branchPrefix?: string | undefined;
   readonly now?: () => Date;
   readonly randomSuffix?: () => string;
 }
@@ -146,7 +156,7 @@ const METADATA_DIR = '.workspaces';
 
 export class WorkspaceManager implements WorkspaceLifecycle {
   readonly root: string;
-  readonly branchPrefix: string;
+  readonly branchPrefix: string | undefined;
   readonly #git: GitClient;
   readonly #now: () => Date;
   readonly #randomSuffix: () => string;
@@ -156,7 +166,7 @@ export class WorkspaceManager implements WorkspaceLifecycle {
       throw new WorkspaceError('INVALID_STATE', 'Workspace root must be an absolute path');
     }
     this.root = path.resolve(options.root);
-    this.branchPrefix = options.branchPrefix ?? 'harness/';
+    this.branchPrefix = options.branchPrefix;
     this.#git = options.git;
     this.#now = options.now ?? (() => new Date());
     this.#randomSuffix = options.randomSuffix ?? (() => randomBytes(3).toString('hex'));
@@ -202,7 +212,7 @@ export class WorkspaceManager implements WorkspaceLifecycle {
     if (info.status.dirty) return `${info.root} has uncommitted changes`;
     // A new task would start from another task's unreviewed work, and that
     // task could no longer be resumed there.
-    if (info.branch?.startsWith(this.branchPrefix))
+    if (info.branch !== undefined && (await this.isTaskBranch(info.root, info.branch)))
       return `${info.root} is on the task branch ${info.branch}; switch back to your own branch to work there`;
     const gitDir = await this.#git.output(['rev-parse', '--absolute-git-dir'], info.root);
     const holder = await new FileLeases(path.join(gitDir, 'orch-ai'))
@@ -210,6 +220,13 @@ export class WorkspaceManager implements WorkspaceLifecycle {
       .catch(() => undefined);
     if (holder && holder.alive !== false) return `another task is using ${info.root}`;
     return null;
+  }
+
+  /** Whether `branch` in the repository at `root` was created for a task. Reads records only. */
+  async isTaskBranch(root: string, branch: string): Promise<boolean> {
+    if (this.branchPrefix !== undefined && branch.startsWith(this.branchPrefix)) return true;
+    const records = await this.list({ repository: root, includeRemoved: true });
+    return records.some((record) => record.branch === branch);
   }
 
   async #withCheckoutLease<T>(root: string, work: () => Promise<T>): Promise<T> {
@@ -260,7 +277,17 @@ export class WorkspaceManager implements WorkspaceLifecycle {
         `Invalid task id "${taskId}" (expected ${TASK_ID_PATTERN})`,
       );
     }
-    const branch = `${this.branchPrefix}${taskId}`;
+    const branchType = options.branchType ?? 'task';
+    if (!BRANCH_TYPE_PATTERN.test(branchType)) {
+      throw new WorkspaceError(
+        'INVALID_TASK_ID',
+        `Invalid branch type "${branchType}" (expected ${BRANCH_TYPE_PATTERN})`,
+      );
+    }
+    const branch =
+      this.branchPrefix === undefined
+        ? taskBranchName({ type: branchType, description: options.description, taskId })
+        : `${this.branchPrefix}${taskId}`;
     if (!(await this.#git.succeeds(['check-ref-format', '--branch', branch], repository.root))) {
       throw new WorkspaceError('INVALID_TASK_ID', `"${branch}" is not a valid branch name`);
     }

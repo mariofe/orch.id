@@ -139,7 +139,9 @@ export function createContainer(
     root: path.resolve(
       overrides.workspaceRoot ?? config.workspaces.root ?? path.join(home, 'worktrees'),
     ),
-    branchPrefix: config.workspaces.branchPrefix,
+    ...(config.workspaces.branchPrefix !== undefined && {
+      branchPrefix: config.workspaces.branchPrefix,
+    }),
   });
 
   const validation = new ValidationRunner({

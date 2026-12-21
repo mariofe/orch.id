@@ -71,8 +71,14 @@ export function useGitSandbox() {
       await sh(['commit', '--quiet', '-m', message], cwd);
       return sh(['rev-parse', 'HEAD'], cwd);
     };
+    // Most tests name branches by task id; the descriptive default has its own tests.
     const manager = (options: Partial<WorkspaceManagerOptions> = {}) =>
-      new WorkspaceManager({ git, root: path.join(dir, 'worktrees'), ...options });
+      new WorkspaceManager({
+        git,
+        root: path.join(dir, 'worktrees'),
+        branchPrefix: 'harness/',
+        ...options,
+      });
 
     return { dir, root, git, sh, write, read, commitAll, manager };
   }

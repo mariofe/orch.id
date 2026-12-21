@@ -8,6 +8,7 @@ import type { TaskHandoff } from '../../src/dashboard/types.js';
 import { useGitSandbox } from '../workspace/git-repo.js';
 
 const { createRepo } = useGitSandbox();
+const isTask = (branch: string) => Promise.resolve(branch.startsWith('harness/'));
 
 /** A GitClient that records each subcommand it runs. */
 function recordingGit() {
@@ -34,7 +35,7 @@ describe('task hand-off', () => {
     const statusBefore = await repo.sh(['status', '--porcelain'], workspace.path);
 
     const { git, subcommands } = recordingGit();
-    const handoff = await readHandoff(git, workspace, 'harness/');
+    const handoff = await readHandoff(git, workspace, isTask);
 
     expect(handoff).toMatchObject({
       branch: workspace.branch,
@@ -59,11 +60,7 @@ describe('task hand-off', () => {
   it('reports a deleted branch without failing', async () => {
     const repo = await createRepo();
     const { workspace } = await repo.manager().create({ repository: repo.root, base: 'main' });
-    const handoff = await readHandoff(
-      repo.git,
-      { ...workspace, branch: 'harness/gone' },
-      'harness/',
-    );
+    const handoff = await readHandoff(repo.git, { ...workspace, branch: 'harness/gone' }, isTask);
     expect(handoff).toMatchObject({ branchExists: false, commitsAhead: null });
     expect(handoffCommands(handoff)).toEqual([]);
   });
@@ -124,7 +121,7 @@ describe('hand-off commands', () => {
       ['update-ref', '--no-deref', 'HEAD', workspace.baseCommit],
       workspace.path,
     );
-    expect((await readHandoff(repo.git, workspace, 'harness/')).worktreeOnBranch).toBe(false);
+    expect((await readHandoff(repo.git, workspace, isTask)).worktreeOnBranch).toBe(false);
   });
 
   it('pushes to the configured upstream and skips merge when merged or checked out', () => {

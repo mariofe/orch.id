@@ -4,6 +4,7 @@ import type { RecordStore } from '../../persistence/record-store.js';
 import type { ProjectKnowledgeStore } from '../../context/knowledge.js';
 import type { ProjectMemoryManager } from '../../memory/store.js';
 import { HeuristicTokenCounter } from '../../context/tokens.js';
+import type { TaskCategory } from '../../routing/categories.js';
 import type { StoredRouting, TaskRouter } from '../../routing/router.js';
 import type { HarnessConfig } from '../../config/config.js';
 import { HarnessError } from '../../core/errors.js';
@@ -241,7 +242,8 @@ export async function runDevelopmentWorkflow(
       workspace: {
         repository: options.repository,
         base: options.base,
-        description: options.title ?? options.requirements.slice(0, 40),
+        description: options.title ?? options.requirements.slice(0, 80),
+        branchType: branchTypeFor(kind, options.routing?.category),
         cleanup: taskOptions.cleanup,
         ...(options.projectCheckout && { projectCheckout: true }),
         ...(options.workspaceNotes && { notes: options.workspaceNotes }),
@@ -415,4 +417,23 @@ export function activateRouting(
     );
   }
   deps.router.activate(routing);
+}
+
+/** The branch type of a task: from its routed category, else from its workflow. */
+export function branchTypeFor(kind: DevelopmentKind, category?: TaskCategory): string {
+  switch (category) {
+    case 'complex-feature':
+    case 'ui':
+      return 'feature';
+    case 'bug-fix':
+      return 'bugfix';
+    case 'test-generation':
+      return 'test';
+    case 'simple-change':
+      return 'chore';
+    case 'architecture':
+    case 'code-review':
+    case undefined:
+      return { feature: 'feature', fix: 'bugfix', quick: 'chore' }[kind];
+  }
 }
