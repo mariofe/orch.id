@@ -75,14 +75,14 @@ describe('loadConfig', () => {
         },
         [path.resolve('/work', 'team.json')]: {
           providers: { codex: { timeoutMs: 2000 } },
-          workflows: { fix: { maxCorrections: 5 } },
+          workflows: { fix: { maxCorrections: 0 } },
         },
       }),
     });
     expect(loaded.files).toHaveLength(2);
     expect(loaded.config.providers.codex).toMatchObject({ executable: 'codex2', timeoutMs: 2000 });
     expect(loaded.config.workflows.fix).toEqual({
-      maxCorrections: 5,
+      maxCorrections: 0,
       agents: { implementer: 'claude-code' },
     });
   });

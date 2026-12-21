@@ -91,17 +91,19 @@ describe('acceptance criteria given with the task', () => {
     for (const p of prompts) expect(p.prompt).toContain('AC-1: GIVEN-CRITERION: greet says hello');
   });
 
-  it('checks the review against the given criteria (a review missing one is asked again)', async () => {
+  it('counts a given criterion the review skipped as unmet, and corrects once', async () => {
     const incomplete: Review = { ...APPROVE, criteria: [met('AC-2')] };
-    const { run, prompts } = await setup([incomplete, { ...APPROVE, criteria: [met('AC-1')] }]);
+    const { run, prompts } = await setup([incomplete]);
     const result = await run({ requirements: 'Say hello', acceptanceCriteria: CRITERIA });
     expect(result.status).toBe('succeeded');
-    expect(prompts.filter((p) => p.role === 'reviewer')).toHaveLength(2);
+    expect(prompts.map((p) => p.role)).toEqual(['implementer', 'reviewer', 'corrector']);
   });
 
-  it('refuses to start a review-without-planner run that has no criteria', async () => {
-    const { run } = await setup([]);
-    await expect(run({ requirements: 'Say hello' })).rejects.toBeInstanceOf(WorkflowError);
+  it('reviews without criteria when none are given', async () => {
+    const { run, prompts } = await setup([{ ...APPROVE, criteria: [] }]);
+    const result = await run({ requirements: 'Say hello' });
+    expect(result.status).toBe('succeeded');
+    expect(prompts.map((p) => p.role)).toEqual(['implementer', 'reviewer']);
   });
 
   it('takes precedence over the planner’s criteria', async () => {
@@ -116,20 +118,10 @@ describe('acceptance criteria given with the task', () => {
     expect(reviewer).not.toContain(PLAN.acceptanceCriteria[1]?.description ?? '?');
   });
 
-  it('rejects malformed criteria and reviews without validation', async () => {
+  it('rejects malformed criteria', async () => {
     const { run } = await setup([]);
     await expect(
       run({ requirements: 'x', acceptanceCriteria: [{ ...CRITERIA[0], id: 'one' }] }),
     ).rejects.toBeInstanceOf(WorkflowError);
-    expect(() =>
-      createDevelopmentWorkflow(
-        { workspaces: { changes: () => never(), diff: () => never(), commit: () => never() } },
-        { ...IMPLEMENT_AND_REVIEW, validation: false },
-      ),
-    ).toThrow(/A review needs validation/);
   });
 });
-
-function never(): never {
-  throw new Error('not called');
-}

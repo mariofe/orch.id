@@ -5,7 +5,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { useGitSandbox } from '../workspace/git-repo.js';
-import { APPROVE, REQUEST_CHANGES } from '../workflows/feature/fixtures.js';
+import { REQUEST_CHANGES } from '../workflows/feature/fixtures.js';
 import {
   agents,
   BUGGY,
@@ -149,9 +149,9 @@ describe('harness fix', () => {
     ]);
     expect(result.code).toBe(1);
     expect(result.err).toMatch(
-      /✗ fix failed: task \S+\n {2}\[STEP_LIMIT_EXCEEDED\] at prepare-correction: Required validation failed/,
+      /✗ fix failed: task \S+\n {2}\[STEP_LIMIT_EXCEEDED\] at decide: Required validation failed and corrections are off/,
     );
-    expect(result.err).toMatch(/Raise it with --max-corrections/);
+    expect(result.err).toMatch(/Fix it by hand in the worktree, or retry the task/);
     expect(result.err).toMatch(/The worktree is kept for inspection/);
     expect(a.roles()).toEqual(['implementer:codex']);
   });
@@ -196,11 +196,7 @@ describe('harness feature, status, resume and cancel', () => {
     const taskId = taskIdFrom(paused.err);
     expect(paused.err).toMatch(/⏸ feature is waiting for your approval/);
     expect(paused.err).toContain(`harness resume ${taskId} --approve`);
-    expect(first.roles()).toEqual([
-      'planner:claude-code',
-      'implementer:codex',
-      'reviewer:claude-code',
-    ]);
+    expect(first.roles()).toEqual(['implementer:codex', 'reviewer:claude-code']);
 
     const status = await cli(home, repo.root, first.providers).run(['status']);
     expect(status.out).toMatch(
@@ -208,7 +204,7 @@ describe('harness feature, status, resume and cancel', () => {
     );
     const detail = await cli(home, repo.root, first.providers).run(['status', taskId]);
     expect(detail.out).toMatch(
-      /Completed {2}plan, implement, validate, snapshot, review, review-decision, final-check/,
+      /Completed {2}implement, validate, snapshot, review, review-decision, decide, final-check/,
     );
 
     // Another "process" resumes it; nothing that completed runs again.
@@ -227,7 +223,7 @@ describe('harness feature, status, resume and cancel', () => {
 
   it('asks at the terminal when there is one', async () => {
     const repo = await project();
-    const a = agents({ reviews: [REQUEST_CHANGES, APPROVE] });
+    const a = agents({ reviews: [REQUEST_CHANGES] });
     const { run } = cli(harnessHome(), repo.root, a.providers, {
       interactive: true,
       answers: [true, false],
@@ -236,13 +232,8 @@ describe('harness feature, status, resume and cancel', () => {
     expect(result.code).toBe(1);
     expect(result.err).toMatch(/\? Approve\?/);
     expect(result.err).toMatch(/APPROVAL_REJECTED/);
-    expect(a.roles()).toEqual([
-      'planner:claude-code',
-      'implementer:codex',
-      'reviewer:claude-code',
-      'corrector:codex',
-      'reviewer:claude-code',
-    ]);
+    // One call per agent step: the corrected round is not reviewed again.
+    expect(a.roles()).toEqual(['implementer:codex', 'reviewer:claude-code', 'corrector:codex']);
   });
 
   it('cancels a paused task and keeps its worktree', async () => {
@@ -449,9 +440,10 @@ describe('harness init and doctor', () => {
     };
     expect(report.project.repository).toBe(repo.root);
     expect(report.project.validation.trusted).toBe(false);
-    expect(report.project.roles['feature']).toMatchObject({
+    expect(report.project.roles['feature']).toEqual({
+      implementer: 'codex',
       reviewer: 'codex',
-      planner: 'claude-code',
+      corrector: 'codex',
     });
 
     await repo.write(

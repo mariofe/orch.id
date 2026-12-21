@@ -117,7 +117,6 @@ export function createReviewWorkflow(options: ReviewWorkflowOptions) {
     ...(options.model !== undefined && { model: options.model }),
     mode: 'read-only',
     output: ReviewSchema,
-    retry: { maxAttempts: 2 },
     ...(options.timeoutMs !== undefined && { timeoutMs: options.timeoutMs }),
     prompt: (ctx) => buildFeaturePrompt('reviewer', ctx, contextDeps),
     next: END,

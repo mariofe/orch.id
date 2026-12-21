@@ -91,7 +91,7 @@ export function formatUnfinished(kind: string, result: WorkflowRunResult<unknown
 function hintFor(code: string): string | undefined {
   switch (code) {
     case 'STEP_LIMIT_EXCEEDED':
-      return 'The correction budget is used up. Raise it with --max-corrections, or fix it by hand in the worktree.';
+      return 'The one correction round did not fix it. Fix it by hand in the worktree, or retry the task.';
     case 'APPROVAL_REJECTED':
       return 'Nothing was merged. The branch stays for reference.';
     case 'AUTHENTICATION_FAILED':

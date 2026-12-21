@@ -200,13 +200,13 @@ describe('TaskRouter: category and workflow', () => {
 describe('TaskRouter: settings layers', () => {
   it('applies config < category profile < project < project category < flags, recording origins', async () => {
     const { route } = setup({
-      workflows: { feature: { agents: { reviewer: 'codex' }, maxCorrections: 1 } },
+      workflows: { feature: { agents: { reviewer: 'codex' }, maxCorrections: 0 } },
       routing: {
         categories: {
           ui: {
             agents: { implementer: 'claude-code' },
             models: { implementer: 'opus' },
-            maxCorrections: 2,
+            maxCorrections: 0,
           },
         },
       },
@@ -214,23 +214,22 @@ describe('TaskRouter: settings layers', () => {
     const decision = await route({
       text: 'Make the settings page responsive',
       project: {
-        workflows: { feature: { agents: { planner: 'codex' } } },
+        workflows: { feature: { agents: { corrector: 'claude-code' } } },
         routing: { categories: { ui: { timeouts: { reviewer: 120_000 } } } },
       },
-      execution: (kind) => (kind === 'feature' ? { feature: { maxCorrections: 4 } } : undefined),
+      execution: (kind) => (kind === 'feature' ? { feature: { maxCorrections: 1 } } : undefined),
     });
     expect(decision.category).toBe('ui');
     expect(decision.settings.agents).toEqual({
-      planner: 'codex',
       implementer: 'claude-code',
       reviewer: 'codex',
-      corrector: 'codex',
+      corrector: 'claude-code',
     });
     expect(decision.settings.models).toEqual({ implementer: 'opus' });
-    expect(decision.settings.maxCorrections).toBe(4);
+    expect(decision.settings.maxCorrections).toBe(1);
     expect(decision.settings.timeouts.reviewer).toBe(120_000);
     expect(decision.settings.origins).toMatchObject({
-      'agents.planner': 'project',
+      'agents.corrector': 'project',
       'agents.implementer': 'category',
       'agents.reviewer': 'config',
       'models.implementer': 'category',
@@ -491,12 +490,7 @@ describe('TaskRouter: classifier', () => {
     const decision = await route({ text: ambiguous });
     expect(decision.category).toBe('ui');
     expect(decision.settings.models).toEqual({});
-    expect(decision.roles.map((r) => r.selected)).toEqual([
-      'claude-code',
-      'codex',
-      'claude-code',
-      'codex',
-    ]);
+    expect(decision.roles.map((r) => r.selected)).toEqual(['codex', 'claude-code', 'codex']);
     // Capped at what the rules' choice (complex-feature) would have had; its own usage is deducted.
     expect(decision.budget.effective.maxCostUsd).toBeCloseTo(0.99);
     expect(decision.budget.origins.maxCostUsd).toBe('classifier-cap');

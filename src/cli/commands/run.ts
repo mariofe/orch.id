@@ -63,13 +63,12 @@ const DEVELOPMENT: Record<'quick' | 'fix' | 'feature', { summary: string; exampl
     example: 'harness quick "Rename the --verbose flag to --debug in src/cli.ts"',
   },
   fix: {
-    summary:
-      'Fix a bug: implement, run the configured validation, and correct (bounded) until it passes',
-    example: 'harness fix "Login fails when the email has uppercase letters" --max-corrections 2',
+    summary: 'Fix a bug: implement, run the configured validation, and correct once if it fails',
+    example: 'harness fix "Login fails when the email has uppercase letters" --max-corrections 0',
   },
   feature: {
     summary:
-      'Plan, implement, validate and independently review a feature, then ask for your approval',
+      'Implement, validate and independently review a feature, correct once if needed, then ask for your approval',
     example: 'harness feature "Add CSV export to the report page" --agent reviewer=codex',
   },
 };
@@ -94,7 +93,7 @@ export function registerDevelopmentCommand(
     '--max-corrections <n>',
     kind === 'quick'
       ? 'correction rounds if validation fails (default 0)'
-      : 'correction rounds (default 3)',
+      : 'correction rounds, 0 or 1 (default 1)',
     integer('--max-corrections'),
   );
   addValidationOptions(command, kind);
@@ -175,7 +174,7 @@ function addAutoOptions(command: Command): Command {
     .option('--title <text>', 'short title')
     .option('--task-id <id>', 'task id (quick, fix, feature)')
     .option('-o, --output <file>', 'architect: also write the proposal (Markdown) to this file')
-    .option('--max-corrections <n>', 'correction rounds', integer('--max-corrections'))
+    .option('--max-corrections <n>', 'correction rounds, 0 or 1', integer('--max-corrections'))
     .option('--max-revisions <n>', 'architect revision rounds', integer('--max-revisions'));
   addAgentOptions(command, 'any');
   addValidationOptions(command, 'any');

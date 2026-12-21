@@ -49,6 +49,14 @@ const STAGE_NAMES: Record<string, string> = {
   routing: 'Routing',
 };
 const stageName = (step: string) => STAGE_NAMES[step] ?? step.replaceAll('-', ' ');
+/** Deterministic bookkeeping steps: recorded in the execution path, not shown as phases. */
+const HIDDEN_STAGES = new Set([
+  'snapshot',
+  'review-decision',
+  'decide',
+  'prepare-correction',
+  'final-check',
+]);
 const TABS = ['Overview', 'Activity & output', 'Git diff', 'Validation', 'Review'] as const;
 
 export function DetailPage({
@@ -306,8 +314,10 @@ function WorkflowChart({ detail }: { detail: TaskDetail }) {
   const attempts = run?.attempts ?? [];
   const stages = [
     ...new Set([...detail.stages.map(({ id }) => id), ...attempts.map(({ stepId }) => stepId)]),
-  ];
-  if (row.stage && !stages.includes(row.stage)) stages.push(row.stage);
+  ].filter((step) => !HIDDEN_STAGES.has(step));
+  if (row.stage && !HIDDEN_STAGES.has(row.stage) && !stages.includes(row.stage)) {
+    stages.push(row.stage);
+  }
   if (!stages.length) return null;
   return (
     <section className="card workflow-chart" aria-label="Workflow stages">

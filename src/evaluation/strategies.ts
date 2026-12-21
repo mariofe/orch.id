@@ -88,7 +88,7 @@ export const StrategySpecSchema = z.strictObject({
   agents: Agents.optional(),
   models: Models.optional(),
   /** Overrides the task's maxCorrections. */
-  maxCorrections: z.number().int().min(0).max(10).optional(),
+  maxCorrections: z.number().int().min(0).max(1).optional(),
   /** `resume`: the corrector continues the implementer's session (same provider only). */
   session: z.enum(['resume', 'fresh']).optional(),
   /** A context strategy id or a definition. */
@@ -143,7 +143,7 @@ export const BUILTIN_STRATEGIES: readonly StrategySpec[] = [
   },
   {
     id: 'planner-implementer',
-    description: 'A planner, then an implementer with validation and corrections',
+    description: 'A planner, then an implementer with validation and one correction',
     stages: { ...NONE, plan: true, validation: true },
   },
   {
@@ -154,8 +154,9 @@ export const BUILTIN_STRATEGIES: readonly StrategySpec[] = [
   },
   {
     id: 'full-workflow',
-    description: 'Plan, implement, validate, independent review, corrections, human approval',
-    stages: { plan: true, review: true, validation: true, approval: true },
+    description:
+      'The feature workflow: implement, validate, review, one correction, human approval',
+    stages: { plan: false, review: true, validation: true, approval: true },
   },
   {
     id: 'single-agent-fresh',

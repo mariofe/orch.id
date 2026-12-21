@@ -14,7 +14,7 @@ describe('resolveWorkflowSettings', () => {
   it('starts from built-in defaults per workflow', () => {
     const fix = resolveWorkflowSettings('fix', []);
     expect(fix.agents).toEqual({ implementer: 'codex', corrector: 'codex' });
-    expect(fix.maxCorrections).toBe(3);
+    expect(fix.maxCorrections).toBe(1);
     expect(fix.validation).toEqual({ run: true, only: null, failFast: null });
     const quick = resolveWorkflowSettings('quick', []);
     expect(quick.maxCorrections).toBe(0);
@@ -30,37 +30,36 @@ describe('resolveWorkflowSettings', () => {
       {
         name: 'config',
         settings: {
-          defaults: { models: { planner: 'opus' }, timeouts: { implementer: 60_000 } },
-          feature: { agents: { reviewer: 'codex' }, maxCorrections: 2 },
+          defaults: { models: { corrector: 'opus' }, timeouts: { implementer: 60_000 } },
+          feature: { agents: { reviewer: 'codex' }, maxCorrections: 0 },
         },
       },
       {
         name: 'project',
         settings: {
-          defaults: { maxCorrections: 9 }, // the project's own feature block is absent
+          defaults: { maxCorrections: 0 }, // the project's own feature block is absent
           feature: { agents: { implementer: 'claude-code' } },
         },
       },
       {
         name: 'execution',
-        settings: { feature: { maxCorrections: 1, models: { planner: 'sonnet' } } },
+        settings: { feature: { maxCorrections: 1, models: { corrector: 'sonnet' } } },
       },
     ]);
     expect(settings.agents).toEqual({
-      planner: 'claude-code',
       implementer: 'claude-code',
       reviewer: 'codex',
       corrector: 'codex',
     });
-    expect(settings.models).toEqual({ planner: 'sonnet' });
+    expect(settings.models).toEqual({ corrector: 'sonnet' });
     expect(settings.timeouts.implementer).toBe(60_000);
     expect(settings.maxCorrections).toBe(1);
     expect(settings.origins).toMatchObject({
       'agents.implementer': 'project',
       'agents.reviewer': 'config',
-      'agents.planner': 'default',
+      'agents.corrector': 'default',
       maxCorrections: 'execution',
-      'models.planner': 'execution',
+      'models.corrector': 'execution',
     });
   });
 
@@ -82,9 +81,9 @@ describe('project settings', () => {
   it('accepts workflow settings in .harness/config.json', () => {
     const parsed = ProjectConfigSchema.parse({
       validation: { commands: [] },
-      workflows: { fix: { maxCorrections: 2, agents: { implementer: 'claude-code' } } },
+      workflows: { fix: { maxCorrections: 0, agents: { implementer: 'claude-code' } } },
     });
-    expect(parsed.workflows?.fix?.maxCorrections).toBe(2);
+    expect(parsed.workflows?.fix?.maxCorrections).toBe(0);
   });
 
   it('cannot carry executables, permissions or unsafe values', () => {

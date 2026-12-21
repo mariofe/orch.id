@@ -39,7 +39,7 @@ export type WorkflowRole = (typeof WORKFLOW_ROLES)[number];
 export const ROLES_OF: Readonly<Record<WorkflowKind, readonly WorkflowRole[]>> = {
   quick: ['implementer'],
   fix: ['implementer', 'corrector'],
-  feature: ['planner', 'implementer', 'reviewer', 'corrector'],
+  feature: ['implementer', 'reviewer', 'corrector'],
   review: ['reviewer'],
   architect: ['architect', 'critic'],
 };
@@ -69,8 +69,8 @@ export const WorkflowSettingsSchema = z.strictObject({
   models: z.partialRecord(RoleEnum, ModelNameSchema).optional(),
   /** Milliseconds per agent role, plus `validation` for the whole validation step. */
   timeouts: z.partialRecord(z.enum([...WORKFLOW_ROLES, 'validation']), TimeoutSchema).optional(),
-  /** Correction rounds after the first implementation (fix, feature). */
-  maxCorrections: z.number().int().min(0).max(10).optional(),
+  /** Correction rounds after the first implementation (fix, feature): 0 or 1. */
+  maxCorrections: z.number().int().min(0).max(1, 'at most 1: a task is corrected once').optional(),
   /** Revisions after the first proposal (architect). */
   maxRevisions: z.number().int().min(0).max(5).optional(),
   validation: z
@@ -117,8 +117,8 @@ export const DEFAULT_TIMEOUTS: Readonly<Record<WorkflowRole | 'validation', numb
 
 const DEFAULT_MAX_CORRECTIONS: Readonly<Record<WorkflowKind, number>> = {
   quick: 0,
-  fix: 3,
-  feature: 3,
+  fix: 1,
+  feature: 1,
   review: 0,
   architect: 0,
 };

@@ -250,11 +250,11 @@ describe('fallbacks and budgets in real runs', () => {
     });
     const home = harnessHome();
     const { run } = cli(home, repo.root, a.providers, { interactive: true, answers: [true] });
-    const { code, err } = await run(['fix', 'greet() lacks a comma', '--max-attempts', '2']);
+    const { code, err } = await run(['fix', 'greet() lacks a comma', '--max-attempts', '1']);
     expect(code).toBe(1);
-    expect(err).toMatch(/Budget exhausted: 2 of 2 agent attempts used/);
+    expect(err).toMatch(/Budget exhausted: 1 of 1 agent attempts used/);
     expect(err).toMatch(/used up its budget/);
-    expect(a.roles()).toEqual(['implementer:codex', 'corrector:codex']);
+    expect(a.roles()).toEqual(['implementer:codex']);
     const status = await run(['status', taskIdFrom(err), '--json']);
     expect(JSON.parse(status.out)).toMatchObject({ status: 'failed' });
   });

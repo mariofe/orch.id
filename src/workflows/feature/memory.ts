@@ -10,11 +10,15 @@ export function featureTaskRecordOperations(
   result: FeatureResult,
   options: { title: string; completedAt?: Date },
 ): MemoryOperationInput[] {
-  const criteria = result.plan.acceptanceCriteria.map((c) => `${c.id} ${c.description}`).join('; ');
+  const criteria = result.plan?.acceptanceCriteria
+    .map((c) => `${c.id} ${c.description}`)
+    .join('; ');
   const summary = [
-    result.plan.summary,
-    `Acceptance criteria: ${criteria}.`,
-    `Validation passed; review approved${result.corrections > 0 ? ` after ${String(result.corrections)} correction(s)` : ''}.`,
+    result.plan?.summary ?? result.review.summary,
+    ...(criteria === undefined ? [] : [`Acceptance criteria: ${criteria}.`]),
+    result.corrections > 0
+      ? 'Validation passed after one correction of the review findings.'
+      : 'Validation passed; review approved.',
   ]
     .join(' ')
     .slice(0, 2000);

@@ -27,7 +27,7 @@ describe('harness bench', () => {
       /codex-only {2}\(default\)\n.*\n {2}stages: implement only · implementer codex/,
     );
     expect(out).toMatch(
-      /full-workflow.*\n.*\n {2}stages: plan, review, validation, approval · planner claude-code, implementer codex, reviewer claude-code, corrector codex/,
+      /full-workflow.*\n.*\n {2}stages: review, validation, approval · implementer codex, reviewer claude-code, corrector codex/,
     );
     expect(out).toMatch(
       /validated-claude\n.*\n {2}stages: validation · implementer claude-code, corrector claude-code/,

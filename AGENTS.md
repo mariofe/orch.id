@@ -266,7 +266,7 @@ cli ──► container ──► orchestration ──► workflows, context, pe
 - **Workflow settings** (`src/config/settings.ts`) are the only thing a project may
   set, in `.harness/config.json` → `workflows`. That covers providers per role
   (ids only), models (`ModelNameSchema`: can never look like a flag), timeouts,
-  `maxCorrections` ≤ 10, `maxRevisions` ≤ 5, and the validation selection. A project
+  `maxCorrections` 0 or 1, `maxRevisions` ≤ 5, and the validation selection. A project
   may also set a restricted `routing` block (`ProjectRoutingSchema`: keyword rules,
   per-category workflow settings, fallback provider ids, budgets that can only lower).
   `resolveWorkflowSettings(kind, layers)` layers defaults < config < category (global
@@ -527,33 +527,36 @@ This is a concrete workflow built only from the engine, the providers, workspace
 validation. User documentation is in `docs/feature-workflow.md`. Keep these
 invariants:
 
-- **Success needs passing validation.** Review happens only after `validate` passes.
-  `final-check` re-verifies it, together with "the branch is exactly the reviewed
-  commit" and "nothing uncommitted", and `FeatureResultSchema` refuses a failed
-  report or approval.
+- **One call per agent step.** `feature` is implement → validate → review →
+  (one correction if needed) → validate; `fix` drops the review, `quick` is one
+  implementation. Agent steps have no retry policy and `maxVisits: 1`, the review
+  runs only on the first round, and `maxCorrections` is 0 or 1 (default 1). Don't add
+  retries, re-reviews or correction loops: each agent call spends the user's tokens.
+  Benchmark strategies may add a planner (`variant.plan`); the product workflows don't.
+- **Success needs passing validation.** `decide` fails the run
+  (`STEP_LIMIT_EXCEEDED`) when validation still fails after the correction or
+  corrections are off. `final-check` re-verifies validation, "the branch is exactly
+  the last commit" and "nothing uncommitted", and `FeatureResultSchema` refuses a
+  failed report or approval.
 - **The reviewer is independent.**
   - It never gets `sessionFrom` and always runs read-only.
-  - `reviewerPrompt` takes only requirements, plan, `ChangeSnapshot` (from Git) and
-    the validation report. Never pass `implement`/`correct` outputs to it. A test
-    checks for a self-assessment marker.
-- **Contradictions** are schema errors in `ReviewSchema` (agent retried).
-  Acceptance-criteria coverage is checked deterministically in `decideReview`.
-- **Bounds.**
-  - `prepare-correction` throws `STEP_LIMIT_EXCEEDED` once `visits('correct')`
-    reaches `maxCorrections`; validation and review failures share that budget.
-  - Every step has `maxVisits`, and `maxStepExecutions` = 4 + 8 × rounds.
-- **Findings source.** Review only follows passing validation, so a failed _latest_
-  validation report is always the newest finding. Keep that ordering if you add
-  steps.
+  - Its prompt takes only requirements, given criteria, `ChangeSnapshot` (from Git)
+    and the validation report (which may be failing). Never pass `implement`/`correct`
+    outputs to it. A test checks for a self-assessment marker.
+- **Reviews are interpreted, not re-asked.** `ReviewSchema` has no contradiction
+  refinements. `decideReview` approves only an `approve` without blocker/major
+  findings and with every given criterion assessed `met`; anything else is
+  `changes-requested`.
+- **One correction gets everything.** `prepare-correction` combines the validation
+  failures and the review findings, and the corrected round is validated, not
+  reviewed. The approval request says so.
+- **Bounds.** Every step has `maxVisits`, and `maxStepExecutions` = 8 + 3 × rounds.
 - **Agent schemas stay portable**: all properties required (use nullable), no
   `pattern`/`minLength`/`maxLength`. Put string limits in refinements. A test checks
   the generated JSON Schema.
-- **Write steps retry only on `RATE_LIMITED`**, because a partial edit followed by a
-  retry could compound.
 - **Given criteria win.** `FeatureInput.acceptanceCriteria` (e.g. from a benchmark), when
-  present, is what reviewers assess and what agents see as criteria; the planner's are
-  then omitted. A review without a planner requires them (input refinement), and
-  `createDevelopmentWorkflow` refuses a review without validation.
+  present, is what reviewers assess and what agents see as criteria. Without them the
+  reviewer judges against the requirements alone.
 - **Prompts come from the ContextBuilder** (`feature/context.ts`). Offer every item
   with an honest `origin`; the role profile decides what each role sees. Never
   special-case the reviewer by leaving items out of the pool.

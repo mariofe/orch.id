@@ -289,7 +289,6 @@ export function createProjectInitWorkflow(options: ProjectInitWorkflowOptions) {
     ...(options.model !== undefined && { model: options.model }),
     mode: 'read-only',
     output: InitialMemoryProposalSchema,
-    retry: { maxAttempts: 2 },
     timeoutMs: options.timeoutMs ?? 20 * 60_000,
     prompt: async (ctx) => {
       const root = ctx.input.repository;

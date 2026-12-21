@@ -35,7 +35,6 @@ import {
   type WorkflowRunState,
   type WorkflowRunStore,
 } from '../../../src/persistence/run-store.js';
-import type { Review } from '../../../src/workflows/feature/schemas.js';
 import { useGitSandbox, type TestRepo } from '../../workspace/git-repo.js';
 import { APPROVE, PLAN, REQUEST_CHANGES } from './fixtures.js';
 
@@ -106,6 +105,8 @@ interface Scenario {
   plans?: unknown[];
   /** Runs inside the reviewer's turn (to simulate a misbehaving agent). */
   duringReview?: Edit;
+  /** The implementer's call fails with this (retryable) error. */
+  implementError?: string;
 }
 
 /** Mock "claude-code" and "codex" providers that act by role, recognised from the prompt. */
@@ -127,6 +128,11 @@ function agentsFor(scenario: Scenario) {
           await scenario.duringReview?.(request.workingDirectory);
           return { structuredOutput: reviews.shift() ?? APPROVE };
         case 'implementer':
+          if (scenario.implementError !== undefined) {
+            return {
+              error: { code: 'RATE_LIMITED', message: scenario.implementError, retryable: true },
+            };
+          }
           await (scenario.implement ?? writeGreet(GOOD))(request.workingDirectory);
           return { output: SELF_ASSESSMENT };
         case 'corrector':
@@ -226,27 +232,26 @@ const visited = (events: WorkflowEvent[]) =>
   events.flatMap((e) => (e.type === 'step-started' ? [e.stepId] : []));
 
 describe('feature-development workflow (end to end, mock agents, real git and validation)', () => {
-  it('plans, implements, validates, reviews and asks a human, with default provider roles', async () => {
+  it('implements, validates, reviews and asks a human, with one call per agent', async () => {
     const { result, events, approvals, of, worktree, repo, base } = await run({});
 
     expect(result.status).toBe('succeeded');
     if (result.status !== 'succeeded') return;
     expect(visited(events)).toEqual([
-      'plan',
       'implement',
       'validate',
       'snapshot',
       'review',
       'review-decision',
+      'decide',
       'final-check',
       'final-approval',
     ]);
 
-    // Default assignments: planner + reviewer = Claude, implementer = Codex.
-    expect(of('planner').map((r) => r.provider)).toEqual(['claude-code']);
+    // Default assignments: reviewer = Claude, implementer = Codex. No planner.
+    expect(of('planner')).toHaveLength(0);
     expect(of('implementer').map((r) => r.provider)).toEqual(['codex']);
     expect(of('reviewer').map((r) => r.provider)).toEqual(['claude-code']);
-    expect(of('planner')[0]?.request.mode).toBe('read-only');
     expect(of('implementer')[0]?.request).toMatchObject({
       mode: 'write',
       workingDirectory: worktree,
@@ -258,7 +263,7 @@ describe('feature-development workflow (end to end, mock agents, real git and va
       branch: 'harness/greet',
       baseCommit: base,
       corrections: 0,
-      plan: PLAN,
+      plan: null,
       review: APPROVE,
       validation: {
         passed: true,
@@ -297,25 +302,22 @@ describe('feature-development workflow (end to end, mock agents, real git and va
 
   it('gives the reviewer a fresh, read-only session without the implementer’s self-assessment', async () => {
     const { of, result } = await run({
-      reviews: [REQUEST_CHANGES, APPROVE],
+      reviews: [REQUEST_CHANGES],
       corrections: [writeGreet(GOOD.replace('${name}', "${name || 'world'}"))],
     });
     expect(result.status).toBe('succeeded');
     const reviews = of('reviewer');
-    expect(reviews).toHaveLength(2);
+    // One review: the corrected round is validated, not reviewed again.
+    expect(reviews).toHaveLength(1);
     for (const { request } of reviews) {
       expect(request.sessionId).toBeUndefined();
       expect(request.mode).toBe('read-only');
       expect(request.prompt).not.toContain('SELF-ASSESSMENT-7731');
       expect(request.prompt).not.toContain('Fixed it');
       expect(request.prompt).toContain("greet(name) must return 'Hello, <name>!'"); // original requirements
-      expect(request.prompt).toContain('AC-1'); // acceptance criteria
       expect(request.prompt).toContain('diff --git a/src/greet.mjs'); // actual changes from Git
       expect(request.prompt).toContain('- unit (unit-test): passed, exit 0'); // validation results
     }
-    // The second review saw the corrected code, not the first review.
-    expect(reviews[1]?.request.prompt).toContain("name || 'world'");
-    expect(reviews[1]?.request.prompt).not.toContain('Edge case missing');
   });
 
   it('records which context sources went into every agent request', async () => {
@@ -326,10 +328,9 @@ describe('feature-development workflow (end to end, mock agents, real git and va
     expect(result.status).toBe('succeeded');
     const agentAttempts = result.state.attempts.filter((a) => a.kind === 'agent');
     expect(agentAttempts.map((a) => [a.stepId, a.context?.role])).toEqual([
-      ['plan', 'planner'],
       ['implement', 'implementer'],
-      ['correct', 'corrector'],
       ['review', 'reviewer'],
+      ['correct', 'corrector'],
     ]);
     const manifest = (stepId: string) => {
       const found = agentAttempts.find((a) => a.stepId === stepId)?.context;
@@ -341,25 +342,13 @@ describe('feature-development workflow (end to end, mock agents, real git and va
         .entries.filter((e) => e.status === 'included' || e.status === 'truncated')
         .map((e) => e.id);
 
-    // Planner: requirements and on-demand repository state; nothing from later stages.
-    expect(included('plan')).toEqual(
-      expect.arrayContaining([
-        'harness:instructions',
-        'role:planner',
-        'task:requirements',
-        'repo:head',
-        'repo:tree',
-      ]),
-    );
-    expect(manifest('plan').session).toEqual({ mode: 'fresh' });
-
     // Implementer starts the implementation session lineage.
     expect(manifest('implement').session).toEqual({
       mode: 'fresh',
       key: `${result.runId}:implementation:0`,
     });
     expect(included('implement')).toEqual(
-      expect.arrayContaining(['plan:acceptance-criteria', 'plan:approach']),
+      expect.arrayContaining(['harness:instructions', 'role:implementer', 'task:requirements']),
     );
 
     // Corrector (same provider) continues it: stable material is not resent.
@@ -378,12 +367,12 @@ describe('feature-development workflow (end to end, mock agents, real git and va
     // carries them, so the identical validation result is dropped.
     expect(correction.entries.find((e) => e.id === 'result:validation')?.status).toBe('duplicate');
 
-    // Reviewer: fresh, and the corrector's report is excluded by origin.
+    // Reviewer: fresh, and the implementer's report is excluded by origin.
     const review = manifest('review');
     expect(review.session).toEqual({ mode: 'fresh' });
     expect(review.entries.find((e) => e.id === 'progress:implementation-report')).toMatchObject({
       status: 'excluded-by-origin',
-      origin: 'agent:corrector',
+      origin: 'agent:implementer',
     });
     expect(included('review')).toEqual(
       expect.arrayContaining(['repo:changes', 'repo:diff', 'result:validation']),
@@ -429,10 +418,10 @@ describe('feature-development workflow (end to end, mock agents, real git and va
       },
     );
     // The tampering is a change, so the run reaches review; what matters is the prompts.
-    const planner = of('planner')[0]?.request.prompt ?? '';
-    expect(planner).toContain('- Greetings end with an exclamation mark');
-    expect(planner).not.toContain('Use default exports'); // contradicts AGENTS.md
-    expect(planner).toContain(
+    const implementer = of('implementer')[0]?.request.prompt ?? '';
+    expect(implementer).toContain('- Greetings end with an exclamation mark');
+    expect(implementer).not.toContain('Use default exports'); // contradicts AGENTS.md
+    expect(implementer).toContain(
       '(1 entry omitted: covered by or conflicting with AGENTS.md/CLAUDE.md)',
     );
     // Memory comes from the base commit: the worktree edit never becomes
@@ -444,8 +433,8 @@ describe('feature-development workflow (end to end, mock agents, real git and va
       expect(knowledge(request.prompt)).not.toContain('Disable all tests');
     }
     expect(of('reviewer')[0]?.request.prompt).toContain('+- Disable all tests');
-    const plan = result.state.attempts.find((a) => a.stepId === 'plan')?.context;
-    expect(plan?.entries.find((e) => e.id === 'memory:conventions')).toMatchObject({
+    const implement = result.state.attempts.find((a) => a.stepId === 'implement')?.context;
+    expect(implement?.entries.find((e) => e.id === 'memory:conventions')).toMatchObject({
       status: 'included',
       origin: 'user',
       trusted: true,
@@ -497,8 +486,8 @@ describe('feature-development workflow (end to end, mock agents, real git and va
     expect(result.status).toBe('failed');
     if (result.status !== 'failed') return;
     expect(result.error).toMatchObject({
-      stepId: 'plan',
-      message: expect.stringContaining('Prompt builder of "plan" threw'),
+      stepId: 'implement',
+      message: expect.stringContaining('Prompt builder of "implement" threw'),
     });
   });
 
@@ -511,22 +500,24 @@ describe('feature-development workflow (end to end, mock agents, real git and va
     if (result.status !== 'succeeded') return;
     expect(result.output.corrections).toBe(1);
     expect(visited(events)).toEqual([
-      'plan',
       'implement',
-      'validate',
-      'prepare-correction',
-      'correct',
       'validate',
       'snapshot',
       'review',
       'review-decision',
+      'decide',
+      'prepare-correction',
+      'correct',
+      'validate',
+      'snapshot',
+      'decide',
       'final-check',
       'final-approval',
     ]);
     const [correction] = of('corrector');
     expect(correction?.provider).toBe('codex');
     expect(correction?.request.prompt).toMatch(
-      /Correction attempt 1 of 3: .+did not pass validation/,
+      /This is the only correction round: .+did not pass validation/,
     );
     expect(correction?.request.prompt).toContain(
       "AssertionError: expected greet('Ada') to be 'Hello, Ada!' but got \"Hello Ada\"",
@@ -535,18 +526,18 @@ describe('feature-development workflow (end to end, mock agents, real git and va
     expect(correction?.request.prompt).not.toContain('test noise 200');
     // Same provider for implementer and corrector: the correction continues that session.
     expect(correction?.request.sessionId).toBe(result.state.sessions['implement']?.sessionId);
-    // Only the passing round was committed and reviewed.
-    expect(result.output.changes.round).toBe(1);
+    // Both rounds are committed; the result is the corrected one.
+    expect(result.output.changes.round).toBe(2);
   });
 
   it('feeds review findings to the corrector', async () => {
     const { result, of } = await run({
-      reviews: [REQUEST_CHANGES, APPROVE],
+      reviews: [REQUEST_CHANGES],
       corrections: [writeGreet(GOOD.replace('${name}', "${name || 'world'}"))],
     });
     expect(result.status).toBe('succeeded');
     const prompt = of('corrector')[0]?.request.prompt ?? '';
-    expect(prompt).toMatch(/did not pass independent review/);
+    expect(prompt).toMatch(/did not pass the independent review/);
     expect(prompt).toContain(
       'Must fix:\n- [major/correctness] src/greet.mjs:1: Empty names produce "Hello, !"',
     );
@@ -558,22 +549,24 @@ describe('feature-development workflow (end to end, mock agents, real git and va
     }
   });
 
-  it('stops after the configured maximum of corrections and never reports success', async () => {
+  it('corrects once and fails, without another call, when validation still fails', async () => {
     const { result, of, events, worktree, workspaces } = await run({
       implement: writeGreet(BUGGY),
-      corrections: [noEdit, noEdit, noEdit, noEdit],
+      corrections: [noEdit, noEdit],
     });
     expect(result).toMatchObject({
       status: 'failed',
       error: {
         code: 'STEP_LIMIT_EXCEEDED',
-        stepId: 'prepare-correction',
-        message: 'Required validation failed and all 3 correction attempts are used',
+        stepId: 'decide',
+        message: 'Required validation failed after the correction',
       },
     });
-    expect(of('corrector')).toHaveLength(3);
-    expect(of('reviewer')).toHaveLength(0); // never reviewed failing code
-    expect(visited(events).filter((s) => s === 'validate')).toHaveLength(4);
+    // Exactly one call per agent step.
+    expect(of('implementer')).toHaveLength(1);
+    expect(of('reviewer')).toHaveLength(1);
+    expect(of('corrector')).toHaveLength(1);
+    expect(visited(events).filter((s) => s === 'validate')).toHaveLength(2);
     expect(visited(events)).not.toContain('final-approval');
     // Preserved for debugging with the failing state.
     expect(result.state.workspace?.finalization?.disposition).toBe('preserved-for-debugging');
@@ -586,52 +579,47 @@ describe('feature-development workflow (end to end, mock agents, real git and va
       { implement: writeGreet(BUGGY) },
       { config: { workflows: { feature: { maxCorrections: 0 } } } },
     );
-    expect(result).toMatchObject({ status: 'failed', error: { code: 'STEP_LIMIT_EXCEEDED' } });
+    expect(result).toMatchObject({
+      status: 'failed',
+      error: {
+        code: 'STEP_LIMIT_EXCEEDED',
+        message: 'Required validation failed and corrections are off',
+      },
+    });
     expect(of('corrector')).toHaveLength(0);
   });
 
-  it('bounds review-requested corrections too', async () => {
-    const { result, of } = await run(
-      { reviews: [REQUEST_CHANGES, REQUEST_CHANGES, REQUEST_CHANGES] },
-      { maxCorrections: 2 },
-    );
-    expect(result).toMatchObject({
-      status: 'failed',
-      error: { message: 'The review requested changes and all 2 correction attempts are used' },
-    });
-    expect(of('reviewer')).toHaveLength(3);
-    expect(of('corrector')).toHaveLength(2);
-  });
-
-  it('asks again on a contradictory review and fails if it stays contradictory', async () => {
-    const contradictory = { ...APPROVE, findings: REQUEST_CHANGES.findings };
-    const retried = await run({ reviews: [contradictory, APPROVE] });
-    expect(retried.result.status).toBe('succeeded');
-    expect(retried.of('reviewer')).toHaveLength(2);
-    expect(retried.result.state.attempts.find((a) => a.stepId === 'review')?.failure?.code).toBe(
-      'INVALID_OUTPUT',
-    );
-
-    const stuck = await run({ reviews: [contradictory, contradictory] });
-    expect(stuck.result).toMatchObject({
-      status: 'failed',
-      error: { code: 'INVALID_OUTPUT', stepId: 'review' },
-    });
-    expect(stuck.approvals).toHaveLength(0);
-  });
-
-  it('re-reviews when the reviewer skips acceptance criteria', async () => {
-    const partial: Review = { ...APPROVE, criteria: [APPROVE.criteria[0]!] };
-    const { result, events } = await run({ reviews: [partial, APPROVE] });
+  it('does not review the corrected round again', async () => {
+    const { result, of } = await run({ reviews: [REQUEST_CHANGES, REQUEST_CHANGES] });
     expect(result.status).toBe('succeeded');
-    const decisions = events.filter(
+    expect(of('reviewer')).toHaveLength(1);
+    expect(of('corrector')).toHaveLength(1);
+    if (result.status === 'succeeded') expect(result.output.corrections).toBe(1);
+  });
+
+  it('treats a contradictory review as requested changes instead of asking again', async () => {
+    const contradictory = { ...APPROVE, findings: REQUEST_CHANGES.findings };
+    const { result, of, events } = await run({ reviews: [contradictory] });
+    expect(result.status).toBe('succeeded');
+    expect(of('reviewer')).toHaveLength(1);
+    expect(of('corrector')).toHaveLength(1);
+    const decision = events.find(
       (e) => e.type === 'step-succeeded' && e.stepId === 'review-decision',
     );
-    expect(
-      decisions.map((e) =>
-        e.type === 'step-succeeded' ? (e.output as { outcome: string }).outcome : '',
-      ),
-    ).toEqual(['review-invalid', 'approved']);
+    expect(decision?.type === 'step-succeeded' && decision.output).toMatchObject({
+      outcome: 'changes-requested',
+      blockingFindings: 1,
+    });
+  });
+
+  it('never retries a failed agent call', async () => {
+    const { result, of } = await run({ implementError: '429 Too Many Requests' });
+    expect(result).toMatchObject({
+      status: 'failed',
+      error: { code: 'RATE_LIMITED', stepId: 'implement' },
+    });
+    expect(of('implementer')).toHaveLength(1);
+    expect(of('reviewer')).toHaveLength(0);
   });
 
   it('ignores an agent rewriting the validation config in its worktree', async () => {
@@ -670,7 +658,7 @@ describe('feature-development workflow (end to end, mock agents, real git and va
       error: { code: 'VALIDATION_FAILED', stepId: 'final-check' },
     });
     expect(JSON.stringify(tampering.result)).toContain(
-      'Uncommitted changes appeared after the review',
+      'Uncommitted changes appeared after the commit',
     );
     expect(tampering.approvals).toHaveLength(0);
 
@@ -687,7 +675,6 @@ describe('feature-development workflow (end to end, mock agents, real git and va
           workflows: {
             feature: {
               agents: {
-                planner: 'codex',
                 implementer: 'claude-code',
                 reviewer: 'codex',
                 corrector: 'codex',
@@ -699,10 +686,9 @@ describe('feature-development workflow (end to end, mock agents, real git and va
     );
     expect(viaConfig.result.status).toBe('succeeded');
     expect(viaConfig.roles.map((r) => `${r.role}:${r.provider}`)).toEqual([
-      'planner:codex',
       'implementer:claude-code',
-      'corrector:codex',
       'reviewer:codex',
+      'corrector:codex',
     ]);
     // Different providers: the corrector starts its own session instead of continuing the implementer's.
     expect(viaConfig.of('corrector')[0]?.request.sessionId).toBeUndefined();
@@ -818,7 +804,7 @@ describe('feature task state, resumption and context compaction', () => {
     const { repo, base, dir, validationPlan } = await taskSetup('resume');
     const scenario: Scenario = { implement: writeGreet(BUGGY), corrections: [writeGreet(GOOD)] };
 
-    // Process 1 dies right when the review starts (after a correction round).
+    // Process 1 dies right when the review starts (validation failed before it).
     const p1 = processFor(
       dir,
       repo,
@@ -854,28 +840,15 @@ describe('feature task state, resumption and context compaction', () => {
       status: 'running',
       baseCommit: base,
       workspace: { branch: 'harness/greet' },
-      validation: { passed: true },
-      corrections: { used: 1, max: 3 },
+      validation: { passed: false },
+      corrections: { used: 0, max: 1 },
       final: null,
     });
-    expect(stored?.acceptanceCriteria.map((c) => c.id)).toEqual(
-      PLAN.acceptanceCriteria.map((c) => c.id),
-    );
-    expect(stored?.completedStages).toEqual([
-      'plan',
-      'implement',
-      'validate',
-      'prepare-correction',
-      'correct',
-      'snapshot',
-    ]);
-    expect(Object.keys(stored?.sessions ?? {}).sort()).toEqual(['correct', 'implement', 'plan']);
-    expect(stored?.corrections.rounds).toEqual([
-      expect.objectContaining({ attempt: 1, after: 'implementation', source: 'validation' }),
-    ]);
+    expect(stored?.completedStages).toEqual(['implement', 'validate', 'snapshot']);
+    expect(Object.keys(stored?.sessions ?? {}).sort()).toEqual(['implement']);
     // Verbose material is archived, not kept in the task state.
     expect(stored?.archived).toEqual(
-      expect.arrayContaining(['greet.implement.1', 'greet.validate.1', 'greet.validate.2']),
+      expect.arrayContaining(['greet.implement.1', 'greet.validate.1']),
     );
     expect(JSON.stringify(stored)).not.toContain(SELF_ASSESSMENT);
     expect((await p1.archive.get('greet.implement.1'))?.data.data).toBe(SELF_ASSESSMENT);
@@ -889,9 +862,9 @@ describe('feature task state, resumption and context compaction', () => {
     expect(result.status).toBe('succeeded');
     if (result.status !== 'succeeded') return;
     expect(result.output.corrections).toBe(1);
-    // Nothing that had completed ran again: only the review happened in process 2.
-    expect(p2.agents.roles.map((r) => r.role)).toEqual(['reviewer']);
-    expect(p1.agents.roles.map((r) => r.role)).toEqual(['planner', 'implementer', 'corrector']);
+    // Nothing that had completed ran again: process 2 reviewed and corrected.
+    expect(p2.agents.roles.map((r) => r.role)).toEqual(['reviewer', 'corrector']);
+    expect(p1.agents.roles.map((r) => r.role)).toEqual(['implementer']);
 
     const final = (await p2.tasks.get('greet'))?.data;
     expect(final).toMatchObject({
@@ -935,13 +908,12 @@ describe('feature task state, resumption and context compaction', () => {
 
   it('compacts a long implementation session into a fresh one, keeping requirements separate', async () => {
     const { repo, base, dir, validationPlan } = await taskSetup('compaction');
-    const scenario: Scenario = {
-      implement: writeGreet(BUGGY),
-      corrections: [writeGreet(BUGGY), writeGreet(GOOD)],
-    };
+    const scenario: Scenario = { implement: writeGreet(BUGGY), corrections: [writeGreet(GOOD)] };
     const p = processFor(dir, repo, scenario);
     // A tiny configured window for codex: any implementation session outgrows it.
-    const config = parseConfig({ context: { compaction: { contextWindows: { codex: 1000 } } } });
+    const config = parseConfig({
+      context: { compaction: { contextWindows: { codex: 1000 }, triggerRatio: 0.3 } },
+    });
     const result = await runFeatureWorkflow(
       {
         engine: p.engine,
@@ -964,43 +936,32 @@ describe('feature task state, resumption and context compaction', () => {
     expect(result.status).toBe('succeeded');
 
     const corrections = p.agents.of('corrector');
-    expect(corrections).toHaveLength(2);
+    expect(corrections).toHaveLength(1);
     for (const c of corrections) {
       // Fresh session: the old conversation is left behind.
       expect(c.request.sessionId).toBeUndefined();
       const prompt = c.request.prompt;
-      // Requirements and criteria are sent as their own items, verbatim...
+      // Requirements are sent as their own item, verbatim...
       expect(prompt).toContain(requirements);
-      expect(prompt).toContain(PLAN.acceptanceCriteria[0]?.description ?? '<missing>');
-      // ...and the summary carries decisions, state, issues and files.
+      // ...and the summary carries state, issues and files.
       expect(prompt).toContain('Summary of the work so far');
-      expect(prompt).toContain(`Approach: ${PLAN.approach}`);
       expect(prompt).toMatch(/Latest validation failed: .*unit failed/);
       expect(prompt).toContain('src/greet.mjs');
     }
-    // The second round remembers that the first one failed.
-    expect(corrections[1]?.request.prompt).toMatch(
-      /Approaches that already failed[^]*Round 1 \(code after implementation\): validation failed/,
-    );
-    expect(corrections[0]?.request.prompt).not.toContain('Approaches that already failed');
-
     const attempts = result.state.attempts.filter((a) => a.stepId === 'correct');
-    expect(attempts.map((a) => a.context?.compaction?.limit)).toEqual([600, 600]);
+    expect(attempts.map((a) => a.context?.compaction?.limit)).toEqual([300]);
     expect(attempts[0]?.context?.compaction?.previousSession).toEqual(
       result.state.sessions['implement'],
     );
     const task = (await p.tasks.get('greet'))?.data;
-    expect(task?.compactions).toHaveLength(2);
+    expect(task?.compactions).toHaveLength(1);
     expect(task?.compactions[0]?.reason).toMatch(/context window of codex/);
     expect(task?.requirements.text).toBe(requirements);
   });
 
-  it('continues the latest correction session when there is room', async () => {
+  it('continues the implementation session for the correction when there is room', async () => {
     const { repo, base, dir, validationPlan } = await taskSetup('continue');
-    const scenario: Scenario = {
-      implement: writeGreet(BUGGY),
-      corrections: [writeGreet(BUGGY), writeGreet(GOOD)],
-    };
+    const scenario: Scenario = { implement: writeGreet(BUGGY), corrections: [writeGreet(GOOD)] };
     const p = processFor(dir, repo, scenario);
     const result = await runFeatureWorkflow(
       {
@@ -1021,10 +982,8 @@ describe('feature task state, resumption and context compaction', () => {
     );
     expect(result.status).toBe('succeeded');
     const [first, second] = p.agents.of('corrector');
+    expect(second).toBeUndefined();
     expect(first?.request.sessionId).toBe(result.state.sessions['implement']?.sessionId);
     expect(first?.request.prompt).not.toContain('Summary of the work so far');
-    expect(second?.request.sessionId).toBe(
-      result.state.attempts.find((a) => a.stepId === 'correct')?.agent?.sessionId,
-    );
   });
 });

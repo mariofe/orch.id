@@ -165,7 +165,6 @@ export function createArchitectWorkflow(options: ArchitectWorkflowOptions = {}) 
     ...timeout('architect'),
     mode: 'read-only',
     output: ArchitectureProposalSchema,
-    retry: { maxAttempts: 2 },
     prompt: prompt('architect', 'propose'),
     next: 'critique',
   });
@@ -178,7 +177,6 @@ export function createArchitectWorkflow(options: ArchitectWorkflowOptions = {}) 
     ...timeout('critic'),
     mode: 'read-only',
     output: CritiqueSchema,
-    retry: { maxAttempts: 2 },
     maxVisits: maxRevisions + 1,
     // No sessionFrom: every critique starts fresh.
     prompt: prompt('critic', 'critique'),
@@ -216,7 +214,6 @@ export function createArchitectWorkflow(options: ArchitectWorkflowOptions = {}) 
     ...timeout('architect'),
     mode: 'read-only',
     output: ArchitectureProposalSchema,
-    retry: { maxAttempts: 2 },
     maxVisits: Math.max(1, maxRevisions),
     prompt: prompt('architect', 'revise'),
     next: 'critique',

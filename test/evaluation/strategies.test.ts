@@ -51,8 +51,9 @@ describe('strategies', () => {
     });
     expect(resolve('full-workflow')).toMatchObject({
       agents: defaults,
-      roles: ['planner', 'implementer', 'reviewer', 'corrector'],
+      roles: ['implementer', 'reviewer', 'corrector'],
     });
+    expect(resolve('planner-implementer').roles).toEqual(['planner', 'implementer', 'corrector']);
     expect(resolve('implementer-reviewer').roles).toEqual(['implementer', 'reviewer', 'corrector']);
   });
 
@@ -123,7 +124,7 @@ describe('strategies', () => {
   it('maps to a workflow variant', () => {
     expect(variantFor(resolve('full-workflow'))).toMatchObject({
       id: 'benchmark-full-workflow',
-      plan: true,
+      plan: false,
       review: true,
       validation: true,
       approval: true,

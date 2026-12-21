@@ -16,7 +16,7 @@ import { ValidationRunReportSchema, type ValidationRunReport } from '../../valid
 import type { GitClient } from '../../workspace/git.js';
 import type { AgentPrompt, StepContext, StepRef } from '../workflow.js';
 import { buildCompactionSummary, renderCompactionSummary } from './compaction.js';
-import { formatPlan, formatReviewFeedback, formatValidationForCorrection } from './prompts.js';
+import { formatPlan, formatValidationForCorrection } from './prompts.js';
 import {
   ChangeSnapshotSchema,
   CorrectionRequestSchema,
@@ -317,7 +317,7 @@ function taskItems(role: AgentRole, ctx: StepContext<FeatureInput>): ContextItem
     priority: 10,
     content:
       role === 'corrector' && correction
-        ? `Correction attempt ${String(correction.attempt)} of ${String(correction.maxAttempts)}: the current changes did not pass ${correction.source === 'validation' ? 'validation' : 'independent review'}. The findings are under recent execution results.`
+        ? `This is the only correction round: the current changes ${correction.source === 'validation' ? 'did not pass validation' : 'did not pass the independent review'}. Address every finding under recent execution results; nothing is reviewed again afterwards, but validation runs again.`
         : `Validation rounds so far: ${String(round)}. Corrections used: ${String(ctx.visits('correct'))}.`,
   });
 
@@ -349,7 +349,6 @@ function taskItems(role: AgentRole, ctx: StepContext<FeatureInput>): ContextItem
     });
   }
   if (role === 'corrector' && correction) {
-    const review = ctx.output(REVIEW);
     items.push({
       id: 'result:correction-findings',
       category: 'execution-results',
@@ -357,10 +356,8 @@ function taskItems(role: AgentRole, ctx: StepContext<FeatureInput>): ContextItem
       origin: correction.source === 'review' ? 'agent:reviewer' : 'tool',
       required: true,
       // For validation findings this equals the validation item and is deduplicated.
-      content:
-        correction.source === 'review' && review
-          ? formatReviewFeedback(review)
-          : correction.feedback,
+      // Validation failures and review findings together.
+      content: correction.feedback,
     });
   }
 

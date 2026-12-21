@@ -120,55 +120,22 @@ export const CriterionAssessmentSchema = z.object({
 });
 
 /**
- * The reviewer's verdict. Contradictions are schema errors (so the agent is
- * asked again): approving with blocking findings or criteria that are not
- * met, or requesting changes without naming anything to change.
+ * The reviewer's verdict. The review is asked for once, so contradictions are
+ * not schema errors: `decideReview` resolves them deterministically (an
+ * "approve" with blocker/major findings or unmet criteria is not an approval).
  */
-export const ReviewSchema = z
-  .object({
-    verdict: z.enum(['approve', 'request-changes']),
-    summary: text(4000),
-    criteria: z.array(CriterionAssessmentSchema).max(20),
-    findings: z.array(ReviewFindingSchema).max(50),
-  })
-  .superRefine((review, ctx) => {
-    const blocking = review.findings.filter((f) => BLOCKING_SEVERITIES.has(f.severity));
-    const unmet = review.criteria.filter((c) => c.status !== 'met');
-    if (review.verdict === 'approve' && blocking.length > 0) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['verdict'],
-        message: 'contradictory review: "approve" with blocker/major findings',
-      });
-    }
-    if (review.verdict === 'approve' && unmet.length > 0) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['verdict'],
-        message: `contradictory review: "approve" but criteria not met: ${unmet.map((c) => c.id).join(', ')}`,
-      });
-    }
-    if (review.verdict === 'request-changes' && blocking.length === 0 && unmet.length === 0) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['verdict'],
-        message:
-          'contradictory review: "request-changes" without blocker/major findings or unmet criteria',
-      });
-    }
-    const ids = new Set<string>();
-    review.criteria.forEach((c, i) => {
-      if (ids.has(c.id))
-        ctx.addIssue({ code: 'custom', path: ['criteria', i, 'id'], message: `duplicate ${c.id}` });
-      ids.add(c.id);
-    });
-  });
+export const ReviewSchema = z.object({
+  verdict: z.enum(['approve', 'request-changes']),
+  summary: text(4000),
+  criteria: z.array(CriterionAssessmentSchema).max(20),
+  findings: z.array(ReviewFindingSchema).max(50),
+});
 export type Review = z.output<typeof ReviewSchema>;
 
 /** Deterministic interpretation of a review against the plan (tool step output). */
 export const ReviewDecisionSchema = z.object({
-  outcome: z.enum(['approved', 'changes-requested', 'review-invalid']),
-  /** Why a review was invalid (e.g. criteria missing). */
+  outcome: z.enum(['approved', 'changes-requested']),
+  /** Gaps in the review (e.g. criteria it did not assess, which count as unmet). */
   problems: z.array(z.string()),
   blockingFindings: z.number().int().nonnegative(),
   unmetCriteria: z.array(z.string()),
@@ -231,7 +198,7 @@ export const FeatureInputSchema = z.object({
   title: z.string().trim().min(1).max(120).optional(),
   /**
    * Acceptance criteria given with the task (e.g. by a benchmark). When
-   * present they are what the reviewer assesses, instead of the planner's.
+   * present they are what the reviewer assesses.
    */
   acceptanceCriteria: z
     .array(AcceptanceCriterionSchema)
@@ -259,7 +226,8 @@ export const FeatureResultSchema = z.object({
   branch: z.string(),
   baseCommit: z.string(),
   headCommit: z.string(),
-  plan: ImplementationPlanSchema,
+  /** Present only for benchmark strategies with a planner. */
+  plan: ImplementationPlanSchema.nullable(),
   review: ReviewSchema,
   validation: ValidationRunReportSchema.refine((report) => report.passed, {
     error: 'required validation did not pass',

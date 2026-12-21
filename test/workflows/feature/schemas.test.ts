@@ -6,9 +6,6 @@ import { z } from 'zod';
 import { ImplementationPlanSchema, ReviewSchema } from '../../../src/workflows/feature/schemas.js';
 import { decideReview } from '../../../src/workflows/feature/workflow.js';
 import { APPROVE, major, met, PLAN, REQUEST_CHANGES } from './fixtures.js';
-import type { ValidationRunReport } from '../../../src/validation/runner.js';
-
-const passedReport = { passed: true } as ValidationRunReport;
 
 describe('ImplementationPlanSchema', () => {
   it('accepts a complete plan', () => {
@@ -60,37 +57,9 @@ describe('ReviewSchema', () => {
     ).toBe(true);
   });
 
-  it.each([
-    [
-      'approve with a major finding',
-      { ...APPROVE, findings: [major] },
-      'with blocker/major findings',
-    ],
-    [
-      'approve with an unmet criterion',
-      { ...APPROVE, criteria: [{ ...met('AC-1'), status: 'not-met' }] },
-      'criteria not met: AC-1',
-    ],
-    [
-      'approve with an unclear criterion',
-      { ...APPROVE, criteria: [{ ...met('AC-1'), status: 'unclear' }] },
-      'criteria not met',
-    ],
-    [
-      'request-changes with nothing to change',
-      { ...REQUEST_CHANGES, findings: [] },
-      'without blocker/major findings',
-    ],
-    [
-      'request-changes with only nits',
-      { ...REQUEST_CHANGES, findings: [{ ...major, severity: 'minor' }] },
-      'without blocker/major',
-    ],
-    ['duplicate criteria', { ...APPROVE, criteria: [met('AC-1'), met('AC-1')] }, 'duplicate'],
-  ])('rejects a contradictory review: %s', (_name, review, message) => {
-    const result = ReviewSchema.safeParse(review);
-    expect(result.success).toBe(false);
-    expect(JSON.stringify(result.error?.issues)).toContain(message);
+  it('accepts contradictory reviews; decideReview resolves them', () => {
+    expect(ReviewSchema.safeParse({ ...APPROVE, findings: [major] }).success).toBe(true);
+    expect(ReviewSchema.safeParse({ ...REQUEST_CHANGES, findings: [] }).success).toBe(true);
   });
 });
 
@@ -126,29 +95,43 @@ describe('portable agent schemas', () => {
 });
 
 describe('decideReview', () => {
-  it('approves only a complete, approving review with passing validation', () => {
-    expect(decideReview(PLAN, APPROVE, passedReport)).toEqual({
+  it('approves only an approving review with no blocking findings and every criterion met', () => {
+    expect(decideReview(PLAN, APPROVE)).toEqual({
       outcome: 'approved',
       problems: [],
       blockingFindings: 0,
       unmetCriteria: [],
     });
-    expect(decideReview(PLAN, REQUEST_CHANGES, passedReport)).toMatchObject({
+    expect(decideReview(PLAN, REQUEST_CHANGES)).toMatchObject({
       outcome: 'changes-requested',
       blockingFindings: 1,
     });
-    expect(decideReview(PLAN, APPROVE, { passed: false } as ValidationRunReport)).toMatchObject({
+  });
+
+  it('treats contradictions as requested changes instead of asking again', () => {
+    expect(decideReview(PLAN, { ...APPROVE, findings: [major] })).toMatchObject({
       outcome: 'changes-requested',
-      problems: ['validation did not pass'],
+      blockingFindings: 1,
+    });
+    expect(
+      decideReview(PLAN, {
+        ...APPROVE,
+        criteria: [met('AC-1'), { ...met('AC-2'), status: 'unclear' }],
+      }),
+    ).toMatchObject({ outcome: 'changes-requested', unmetCriteria: ['AC-2'] });
+  });
+
+  it('counts skipped criteria as unmet and ignores unknown ones', () => {
+    expect(decideReview(PLAN, { ...APPROVE, criteria: [met('AC-1'), met('AC-9')] })).toMatchObject({
+      outcome: 'changes-requested',
+      problems: ['criterion AC-2 was not assessed'],
+      unmetCriteria: ['AC-2'],
     });
   });
 
-  it('flags reviews that skip or invent acceptance criteria', () => {
-    expect(
-      decideReview(PLAN, { ...APPROVE, criteria: [met('AC-1'), met('AC-9')] }, passedReport),
-    ).toMatchObject({
-      outcome: 'review-invalid',
-      problems: ['criterion AC-2 was not assessed', 'unknown criterion AC-9'],
+  it('reviews without criteria judge the verdict and findings alone', () => {
+    expect(decideReview({ acceptanceCriteria: [] }, { ...APPROVE, criteria: [] })).toMatchObject({
+      outcome: 'approved',
     });
   });
 });

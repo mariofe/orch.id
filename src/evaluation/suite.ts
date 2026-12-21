@@ -101,7 +101,7 @@ export const BenchmarkTaskSchema = z
       })
       .prefault({}),
     budget: RunBudgetSchema.optional(),
-    maxCorrections: z.number().int().min(0).max(10).optional(),
+    maxCorrections: z.number().int().min(0).max(1).optional(),
     expected: ExpectedMetricsSchema.default({}),
   })
   .superRefine((task, ctx) => {
@@ -157,7 +157,7 @@ export const BenchmarkSuiteSchema = z
     defaults: z
       .strictObject({
         budget: RunBudgetSchema.optional(),
-        maxCorrections: z.number().int().min(0).max(10).optional(),
+        maxCorrections: z.number().int().min(0).max(1).optional(),
         repetitions: z.number().int().min(1).max(100).optional(),
       })
       .prefault({}),

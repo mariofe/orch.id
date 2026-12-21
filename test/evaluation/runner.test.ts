@@ -62,7 +62,7 @@ describe('BenchmarkRunner', () => {
     const bench = await makeBenchmark(createRepo);
     const agents = benchmarkAgents({ implement: { codex: CALC.partial } });
     await runBenchmark(bench, agents, {
-      strategies: ['full-workflow', 'single-agent-validated'],
+      strategies: ['planner-implementer', 'full-workflow', 'single-agent-validated'],
     });
     expect(agents.calls.length).toBeGreaterThan(3);
     for (const call of agents.calls) {
@@ -127,14 +127,12 @@ describe('BenchmarkRunner', () => {
     expect(results.runs[0]).toMatchObject({
       workflow: { status: 'awaiting-approval' },
       outcome: { success: true, firstPass: false },
-      usage: { humanInterventions: 1, corrections: 1, reviewRounds: 2 },
+      usage: { humanInterventions: 1, corrections: 1, reviewRounds: 1 },
     });
     expect(agents.roles()).toEqual([
-      'planner:claude-code',
       'implementer:codex',
       'reviewer:claude-code',
       'corrector:codex',
-      'reviewer:claude-code',
     ]);
   });
 

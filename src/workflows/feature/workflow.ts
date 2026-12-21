@@ -1,9 +1,5 @@
 import type { ValidationPlan } from '../../validation/authorization.js';
-import {
-  ValidationRunReportSchema,
-  type ValidationRunner,
-  type ValidationRunReport,
-} from '../../validation/runner.js';
+import { ValidationRunReportSchema, type ValidationRunner } from '../../validation/runner.js';
 import type { ChangeSet } from '../../workspace/changes.js';
 import type { RunWorkspace } from '../../workspace/lifecycle.js';
 import { defineWorkflow } from '../define.js';
@@ -58,8 +54,13 @@ export const DEFAULT_FEATURE_AGENTS: Readonly<Record<FeatureRole, string>> = Obj
   corrector: 'codex',
 });
 
-export const DEFAULT_MAX_CORRECTIONS = 3;
-export const MAX_CORRECTIONS_LIMIT = 10;
+/**
+ * One correction round at most: implement → (review) → correct once. Every
+ * agent step runs at most once per task, so a task costs at most three agent
+ * calls (implement, review, correct).
+ */
+export const DEFAULT_MAX_CORRECTIONS = 1;
+export const MAX_CORRECTIONS_LIMIT = 1;
 
 /** What the workflow needs from workspace management (`WorkspaceManager` fits). */
 export interface FeatureWorkspacePort {
@@ -77,7 +78,7 @@ export interface FeatureWorkflowOptions {
   readonly validation: { readonly runner: ValidationRunner; readonly plan: ValidationPlan };
   readonly agents?: Partial<Record<FeatureRole, string>>;
   readonly models?: Partial<Record<FeatureRole, string>>;
-  /** Correction rounds after the first implementation. Default 3, max 10. */
+  /** Correction rounds after the first implementation: 0 or 1. Default 1. */
   readonly maxCorrections?: number;
   /**
    * Let the corrector continue the implementer's session when both roles use
@@ -134,8 +135,8 @@ export interface DevelopmentVariant {
 
 export const FEATURE_VARIANT: DevelopmentVariant = {
   id: 'feature-development',
-  description: 'Plan, implement, validate, review and correct a feature in an isolated workspace',
-  plan: true,
+  description: 'Implement, validate, review and (if needed) correct once, in an isolated workspace',
+  plan: false,
   review: true,
   validation: true,
   approval: true,
@@ -143,7 +144,7 @@ export const FEATURE_VARIANT: DevelopmentVariant = {
 
 export const FIX_VARIANT: DevelopmentVariant = {
   id: 'bug-fix',
-  description: 'Fix a bug in an isolated workspace, validate it and correct it within a budget',
+  description: 'Fix a bug in an isolated workspace, validate it and (if needed) correct once',
   plan: false,
   review: false,
   validation: true,
@@ -184,21 +185,23 @@ export const DevelopmentResultSchema = z.object({
 export type DevelopmentResult = z.output<typeof DevelopmentResultSchema>;
 
 /**
- * Plan → implement → validate → review, with up to `maxCorrections`
- * correction rounds, then human approval.
+ * Implement → validate → review → (if needed) one correction → validate,
+ * then human approval.
  *
- * Every transition is a rule over validated output. The run succeeds only if
- * the latest validation passed, the latest review approved the exact commit
- * that is on the branch, and a human approved.
+ * Every agent step runs at most once: no retries, no re-review. The review
+ * sees the validation results, and the single correction gets both the
+ * validation failures and the review's findings. The run succeeds only if the
+ * latest validation passed, the first review approved or the correction
+ * followed it, and a human approved the exact commit on the branch.
  */
 export function createFeatureWorkflow(options: FeatureWorkflowOptions) {
   return buildDevelopmentWorkflow(options, FEATURE_VARIANT, FeatureResultSchema);
 }
 
 /**
- * Implement → validate, with up to `maxCorrections` correction rounds, then
- * commit. Succeeds only if the latest validation passed on the committed
- * result. No planner, no reviewer: inspect it with `harness diff`.
+ * Implement → validate, with at most one correction, then commit. Succeeds
+ * only if the latest validation passed on the committed result. No reviewer:
+ * inspect it with `harness diff`.
  */
 export function createFixWorkflow(options: FeatureWorkflowOptions) {
   return buildDevelopmentWorkflow(options, FIX_VARIANT, DevelopmentResultSchema);
@@ -206,8 +209,8 @@ export function createFixWorkflow(options: FeatureWorkflowOptions) {
 
 /**
  * One implementation turn, committed on the task branch. With `validate`,
- * the configured validation must pass (corrections per `maxCorrections`,
- * default 0).
+ * the configured validation must pass (one correction with
+ * `maxCorrections: 1`, default 0).
  */
 export function createQuickWorkflow(
   options: Omit<FeatureWorkflowOptions, 'validation'> & {
@@ -221,6 +224,14 @@ export function createQuickWorkflow(
     DevelopmentResultSchema,
   );
 }
+
+/** Where a development run goes after the last check of a round. */
+export const RoundDecisionSchema = z.object({
+  action: z.enum(['finish', 'correct']),
+  /** Why a correction is needed (empty when finishing). */
+  reasons: z.array(z.string()),
+});
+export type RoundDecision = z.output<typeof RoundDecisionSchema>;
 
 function buildDevelopmentWorkflow<TOutput>(
   options: Omit<FeatureWorkflowOptions, 'validation'> & {
@@ -237,7 +248,7 @@ function buildDevelopmentWorkflow<TOutput>(
   ) {
     throw new WorkflowError(
       'INVALID_DEFINITION',
-      `maxCorrections must be an integer from 0 to ${String(MAX_CORRECTIONS_LIMIT)}`,
+      `maxCorrections must be 0 or ${String(MAX_CORRECTIONS_LIMIT)}`,
     );
   }
   if (variant.validation && (options.validation?.plan.commands.length ?? 0) === 0) {
@@ -274,9 +285,12 @@ function buildDevelopmentWorkflow<TOutput>(
   const promptFor = (role: AgentRole) => (ctx: Parameters<typeof buildFeaturePrompt>[1]) =>
     buildFeaturePrompt(role, ctx, contextDeps);
   const rounds = maxCorrections + 1;
+  const corrections = maxCorrections > 0 && (variant.validation || variant.review);
 
   const step = stepsFor(FeatureInputSchema);
 
+  // Agent steps have no retry policy: each runs once per visit, and each is
+  // visited at most once. A failed agent call fails the run (Retry starts over).
   const plan = step.agent({
     id: 'plan',
     description: 'Planner analyses the repository and requirements',
@@ -284,11 +298,13 @@ function buildDevelopmentWorkflow<TOutput>(
     ...model('planner'),
     mode: 'read-only',
     output: ImplementationPlanSchema,
-    retry: { maxAttempts: 2 },
+    maxVisits: 1,
     timeoutMs: timeouts.planner,
     prompt: promptFor('planner'),
     next: 'implement',
   });
+
+  const afterChange = variant.validation ? 'validate' : 'snapshot';
 
   const implement = step.agent({
     id: 'implement',
@@ -296,11 +312,10 @@ function buildDevelopmentWorkflow<TOutput>(
     agent: agents.implementer,
     ...model('implementer'),
     mode: 'write',
-    // Only rate limits are retried: a write step may have partly applied changes.
-    retry: { maxAttempts: 2, delayMs: 30_000, retryOn: (f) => f.code === 'RATE_LIMITED' },
+    maxVisits: 1,
     timeoutMs: timeouts.implementer,
     prompt: promptFor('implementer'),
-    next: variant.validation ? 'validate' : 'snapshot',
+    next: afterChange,
   });
 
   const validate = step.tool({
@@ -317,10 +332,7 @@ function buildDevelopmentWorkflow<TOutput>(
         label: ctx.runId,
       });
     },
-    next: [
-      { to: 'snapshot', label: 'checks passed', when: (report) => report.passed },
-      { to: 'prepare-correction', label: 'checks failed', when: (report) => !report.passed },
-    ],
+    next: 'snapshot',
   });
 
   const snapshot = step.tool({
@@ -358,7 +370,13 @@ function buildDevelopmentWorkflow<TOutput>(
         diffTruncated: diff.length > maxDiffChars,
       };
     },
-    next: variant.review ? 'review' : 'final-check',
+    // The review runs once, on the first round. A corrected round is not re-reviewed.
+    next: variant.review
+      ? [
+          { to: 'review', label: 'first round', when: (s) => s.round === 1 },
+          { to: 'decide', label: 'corrected', when: (s) => s.round > 1 },
+        ]
+      : 'decide',
   });
 
   const review = step.agent({
@@ -368,10 +386,7 @@ function buildDevelopmentWorkflow<TOutput>(
     ...model('reviewer'),
     mode: 'read-only',
     output: ReviewSchema,
-    // Contradictory or malformed reviews are INVALID_OUTPUT and asked again.
-    retry: { maxAttempts: 2 },
-    // One re-review per round if the review skipped acceptance criteria.
-    maxVisits: rounds * 2,
+    maxVisits: 1,
     timeoutMs: timeouts.reviewer,
     // No sessionFrom: always a fresh session. The reviewer profile admits
     // only requirements, acceptance criteria, repository state (Git's diff),
@@ -384,25 +399,55 @@ function buildDevelopmentWorkflow<TOutput>(
     id: 'review-decision',
     description: 'Deterministic interpretation of the review',
     output: ReviewDecisionSchema,
-    maxVisits: rounds * 2,
-    run: (ctx) =>
-      decideReview(
-        // Criteria given with the task take precedence over the planner's.
-        ctx.input.acceptanceCriteria
-          ? { acceptanceCriteria: ctx.input.acceptanceCriteria }
-          : ctx.require(plan),
-        ctx.require(review),
-        ctx.require(validate),
-      ),
-    next: [
-      { to: 'final-check', label: 'approved', when: (d) => d.outcome === 'approved' },
-      { to: 'review', label: 'review incomplete', when: (d) => d.outcome === 'review-invalid' },
-      {
-        to: 'prepare-correction',
-        label: 'changes requested',
-        when: (d) => d.outcome === 'changes-requested',
-      },
-    ],
+    maxVisits: 1,
+    run: (ctx) => decideReview(criteriaOf(ctx), ctx.require(review)),
+    next: 'decide',
+  });
+
+  const decide = step.tool({
+    id: 'decide',
+    description: 'Finish, or correct once if validation failed or the review requested changes',
+    output: RoundDecisionSchema,
+    maxVisits: rounds,
+    run: (ctx): RoundDecision => {
+      const corrected = ctx.visits('correct') > 0;
+      const reasons: string[] = [];
+      if (variant.validation && !ctx.require(validate).passed) {
+        reasons.push('Required validation failed');
+      }
+      if (variant.review && !corrected && ctx.require(reviewDecision).outcome !== 'approved') {
+        reasons.push('The review requested changes');
+      }
+      if (reasons.length === 0) return { action: 'finish', reasons };
+      if (corrected || !corrections) {
+        const feedback = variant.validation ? ctx.output(VALIDATE_REF) : undefined;
+        throw new StepError(
+          `${reasons.join(' and ')}${corrected ? ' after the correction' : ' and corrections are off'}`,
+          {
+            code: 'STEP_LIMIT_EXCEEDED',
+            details: {
+              source: reasons[0]?.startsWith('Required') ? 'validation' : 'review',
+              feedback:
+                feedback && !feedback.passed
+                  ? formatValidationForCorrection(feedback)
+                  : formatReviewFeedback(ctx.require(review)),
+            },
+          },
+        );
+      }
+      return { action: 'correct', reasons };
+    },
+    // Without corrections, decide never answers 'correct' (it fails the run instead).
+    next: corrections
+      ? [
+          { to: 'final-check', label: 'done', when: (d) => d.action === 'finish' },
+          {
+            to: 'prepare-correction',
+            label: 'needs a correction',
+            when: (d) => d.action === 'correct',
+          },
+        ]
+      : 'final-check',
   });
 
   const finalCheck = step.validation({
@@ -413,20 +458,21 @@ function buildDevelopmentWorkflow<TOutput>(
       if (variant.validation && !ctx.require(validate).passed) {
         issues.push('The latest required validation did not pass');
       }
-      if (variant.review && ctx.require(reviewDecision).outcome !== 'approved')
-        issues.push('The latest review did not approve');
-      const reviewed = ctx.require(snapshot);
+      if (
+        variant.review &&
+        ctx.visits('correct') === 0 &&
+        ctx.require(reviewDecision).outcome !== 'approved'
+      ) {
+        issues.push('The review did not approve');
+      }
+      const committed = ctx.require(snapshot);
       const current = await workspaces.changes(requireWorkspace(ctx).taskId);
-      if (current.headCommit !== reviewed.commit) {
+      if (current.headCommit !== committed.commit) {
         issues.push(
-          `The branch moved after review (${reviewed.commit.slice(0, 12)} → ${current.headCommit.slice(0, 12)})`,
+          `The branch moved after the last commit (${committed.commit.slice(0, 12)} → ${current.headCommit.slice(0, 12)})`,
         );
       }
-      if (current.summary.uncommitted) {
-        issues.push(
-          `Uncommitted changes appeared after the ${variant.review ? 'review' : 'commit'}`,
-        );
-      }
+      if (current.summary.uncommitted) issues.push('Uncommitted changes appeared after the commit');
       if (current.summary.commitsAhead === 0) issues.push('The implementation produced no changes');
       return { passed: issues.length === 0, issues };
     },
@@ -442,58 +488,33 @@ function buildDevelopmentWorkflow<TOutput>(
 
   const prepareCorrection = step.tool({
     id: 'prepare-correction',
-    description: 'Collect findings for the next correction, within the budget',
+    description: 'Collect validation failures and review findings for the correction',
     output: CorrectionRequestSchema,
-    maxVisits: rounds,
+    maxVisits: 1,
     run: (ctx) => {
-      const report = ctx.require(validate);
-      // Review only runs after passing validation, so a failed latest
-      // validation is always the newer finding.
-      let source: 'validation' | 'review';
-      let feedback: string;
-      if (!report.passed) {
-        source = 'validation';
-        feedback = formatValidationForCorrection(report);
-      } else {
-        const decision = ctx.require(reviewDecision);
-        if (decision.outcome !== 'changes-requested') {
-          throw new StepError(
-            `Inconsistent state: correction requested after "${decision.outcome}"`,
-            {
-              code: 'STEP_ERROR',
-            },
-          );
-        }
-        source = 'review';
-        feedback = formatReviewFeedback(ctx.require(review));
-      }
-      const used = ctx.visits('correct');
-      if (used >= maxCorrections) {
-        throw new StepError(
-          `${source === 'validation' ? 'Required validation failed' : 'The review requested changes'} and all ${String(maxCorrections)} correction attempts are used`,
-          { code: 'STEP_LIMIT_EXCEEDED', details: { source, feedback } },
-        );
-      }
-      const previous = ctx.output({
-        id: 'prepare-correction',
-        outputSchema: CorrectionRequestSchema,
-      });
-      const summary = summarizeFindings(source, {
-        report,
-        ...(source === 'review' && { review: ctx.require(review) }),
-      });
+      const report = variant.validation ? ctx.require(validate) : undefined;
+      const decision = variant.review ? ctx.require(reviewDecision) : undefined;
+      const reviewed = decision !== undefined && decision.outcome !== 'approved';
+      const failed = report !== undefined && !report.passed;
+      const source: 'validation' | 'review' = reviewed ? 'review' : 'validation';
+      const parts = [
+        ...(failed ? [formatValidationForCorrection(report)] : []),
+        ...(reviewed ? [formatReviewFeedback(ctx.require(review))] : []),
+      ];
       return {
-        attempt: used + 1,
+        attempt: 1,
         maxAttempts: maxCorrections,
         source,
-        feedback,
+        feedback: parts.join('\n\n'),
         rounds: [
-          ...(previous?.rounds ?? []),
           {
-            attempt: used + 1,
-            after: used === 0 ? 'implementation' : `correction ${String(used)}`,
+            attempt: 1,
+            after: 'implementation',
             source,
-            summary,
+            summary: summarizeFindings(source, {
+              ...(report && { report }),
+              ...(reviewed && { review: ctx.require(review) }),
+            }),
           },
         ],
       };
@@ -503,25 +524,24 @@ function buildDevelopmentWorkflow<TOutput>(
 
   const correct = step.agent({
     id: 'correct',
-    description: 'Correction agent addresses validation or review findings',
+    description: 'Correction agent addresses validation failures and review findings, once',
     agent: agents.corrector,
     ...model('corrector'),
     mode: 'write',
-    maxVisits: Math.max(1, maxCorrections),
-    retry: { maxAttempts: 2, delayMs: 30_000, retryOn: (f) => f.code === 'RATE_LIMITED' },
+    maxVisits: 1,
     timeoutMs: timeouts.corrector,
     ...(continueSession && { sessionFrom: 'implement' }),
     prompt: promptFor('corrector'),
-    next: 'validate',
+    next: afterChange,
   });
 
-  const corrections = variant.validation || variant.review;
   const steps = [
     ...(variant.plan ? [plan] : []),
     implement,
     ...(variant.validation ? [validate] : []),
     snapshot,
     ...(variant.review ? [review, reviewDecision] : []),
+    decide,
     finalCheck,
     ...(variant.approval ? [finalApproval] : []),
     ...(corrections ? [prepareCorrection, correct] : []),
@@ -529,19 +549,12 @@ function buildDevelopmentWorkflow<TOutput>(
   return defineWorkflow({
     id: variant.id,
     description: variant.description,
-    // A review without a planner assesses the criteria given with the task.
-    input:
-      variant.review && !variant.plan
-        ? FeatureInputSchema.refine((input) => input.acceptanceCriteria !== undefined, {
-            error: `The ${variant.id} workflow reviews against given acceptance criteria; none were given`,
-            path: ['acceptanceCriteria'],
-          })
-        : FeatureInputSchema,
+    input: FeatureInputSchema,
     output,
     steps,
-    // plan, implement, final-check, final-approval + per round at most:
-    // validate, snapshot, 2× review, 2× decision, prepare, correct.
-    maxStepExecutions: 4 + rounds * 8,
+    // plan, implement, review, review-decision, prepare, correct, final-check,
+    // final-approval, plus validate, snapshot and decide per round.
+    maxStepExecutions: 8 + rounds * 3,
     ...(variant.plan ? {} : { start: 'implement' }),
     result: (ctx) => {
       const workspace = requireWorkspace(ctx);
@@ -562,13 +575,24 @@ function buildDevelopmentWorkflow<TOutput>(
   });
 }
 
+const VALIDATE_REF = { id: 'validate', outputSchema: ValidationRunReportSchema } as const;
+
+/** The criteria a review is checked against: given ones, else the planner's, else none. */
+function criteriaOf(
+  ctx: WorkflowContext<FeatureInput>,
+): Pick<ImplementationPlan, 'acceptanceCriteria'> {
+  if (ctx.input.acceptanceCriteria) return { acceptanceCriteria: ctx.input.acceptanceCriteria };
+  const plan = ctx.output({ id: 'plan', outputSchema: ImplementationPlanSchema });
+  return { acceptanceCriteria: plan?.acceptanceCriteria ?? [] };
+}
+
 export type FeatureWorkflow = ReturnType<typeof createFeatureWorkflow>;
 
 /**
  * A development workflow with any combination of stages (for experiments such
- * as benchmarks). The invariants are the same as for the named variants: a
- * review follows passing validation, a review without a planner needs given
- * acceptance criteria, and approval is decided only by the approval handler.
+ * as benchmarks). The invariants are the same as for the named variants: each
+ * agent step runs at most once, and approval is decided only by the approval
+ * handler.
  */
 export function createDevelopmentWorkflow(
   options: Omit<FeatureWorkflowOptions, 'validation'> & {
@@ -576,44 +600,31 @@ export function createDevelopmentWorkflow(
   },
   variant: DevelopmentVariant,
 ) {
-  if (variant.review && !variant.validation) {
-    throw new WorkflowError('INVALID_DEFINITION', 'A review needs validation to pass first');
-  }
   return buildDevelopmentWorkflow(options, variant, DevelopmentResultSchema);
 }
 
-/** Deterministic: checks the review covers the plan and agrees with validation. */
+/**
+ * Deterministic: approves only when the reviewer approved, reported no
+ * blocker/major findings, and assessed every expected criterion as met. A criterion the review skipped counts as
+ * unmet (there is no second review to ask); unknown ids are ignored.
+ */
 export function decideReview(
   plan: Pick<ImplementationPlan, 'acceptanceCriteria'>,
   review: Review,
-  validation: ValidationRunReport,
 ): ReviewDecision {
   const expected = plan.acceptanceCriteria.map((c) => c.id);
-  const assessed = review.criteria.map((c) => c.id);
-  const problems = [
-    ...expected
-      .filter((id) => !assessed.includes(id))
-      .map((id) => `criterion ${id} was not assessed`),
-    ...assessed.filter((id) => !expected.includes(id)).map((id) => `unknown criterion ${id}`),
-  ];
+  const assessed = new Map(review.criteria.map((c) => [c.id, c.status]));
+  const problems = expected
+    .filter((id) => !assessed.has(id))
+    .map((id) => `criterion ${id} was not assessed`);
   const blockingFindings = review.findings.filter((f) =>
     BLOCKING_SEVERITIES.has(f.severity),
   ).length;
-  const unmetCriteria = review.criteria.filter((c) => c.status !== 'met').map((c) => c.id);
-  if (problems.length > 0) {
-    return { outcome: 'review-invalid', problems, blockingFindings, unmetCriteria };
-  }
-  if (!validation.passed) {
-    // Unreachable through the workflow (review follows passing validation); never approve.
-    return {
-      outcome: 'changes-requested',
-      problems: ['validation did not pass'],
-      blockingFindings,
-      unmetCriteria,
-    };
-  }
+  const unmetCriteria = expected.filter((id) => assessed.get(id) !== 'met');
+  const approved =
+    review.verdict === 'approve' && blockingFindings === 0 && unmetCriteria.length === 0;
   return {
-    outcome: review.verdict === 'approve' ? 'approved' : 'changes-requested',
+    outcome: approved ? 'approved' : 'changes-requested',
     problems,
     blockingFindings,
     unmetCriteria,
@@ -643,6 +654,9 @@ function approvalRequest(ctx: WorkflowContext<FeatureInput>) {
       `Changes: ${String(snapshot?.summary.filesChanged ?? 0)} files, +${String(snapshot?.summary.additions ?? 0)}/-${String(snapshot?.summary.deletions ?? 0)} at ${snapshot?.commit.slice(0, 12) ?? '?'} (base ${workspace.baseCommit.slice(0, 12)})`,
       `Validation: passed (${checks})`,
       `Review: ${review?.verdict ?? '?'}: ${review?.summary ?? ''}`,
+      ...(corrections > 0 && review
+        ? ['The correction after the review was validated, not reviewed again.']
+        : []),
       `Corrections used: ${String(corrections)}`,
       `Worktree: ${workspace.path}`,
     ].join('\n'),

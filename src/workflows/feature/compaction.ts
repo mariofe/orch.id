@@ -7,7 +7,8 @@ export function summarizeFindings(
   data: { report?: ValidationRunReport; review?: Review },
 ): string {
   const parts: string[] = [];
-  if (source === 'validation' && data.report) {
+  // Both kinds of findings are summarized when both are given (a correction can address both).
+  if (data.report) {
     for (const result of data.report.results.filter((r) => !r.passed)) {
       const first = result.diagnostics[0];
       parts.push(
@@ -19,7 +20,7 @@ export function summarizeFindings(
       );
     }
   }
-  if (source === 'review' && data.review) {
+  if (data.review) {
     for (const f of data.review.findings
       .filter((x) => x.severity === 'blocker' || x.severity === 'major')
       .slice(0, 3)) {

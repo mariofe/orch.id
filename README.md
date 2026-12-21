@@ -110,8 +110,8 @@ and project-level authorization before exposing the API.
 | `harness run "task"`        | Picks the workflow from the request (see [routing](docs/routing.md)), then runs it               | depends          |
 | `harness route "task"`      | Dry run: which category, workflow, providers, models and budget, and why                         | no               |
 | `harness quick "task"`      | One agent makes a small change and commits it on a task branch                                   | worktree         |
-| `harness fix "task"`        | Implement → validate → bounded corrections until validation passes                               | worktree         |
-| `harness feature "task"`    | Plan → implement → validate → independent review → corrections → your approval                   | worktree         |
+| `harness fix "task"`        | Implement → validate → one correction if validation fails                                        | worktree         |
+| `harness feature "task"`    | Implement → validate → independent review → one correction if needed → your approval             | worktree         |
 | `harness review [focus]`    | Independent, read-only review of existing changes                                                | no               |
 | `harness architect "task"`  | Proposal and independent critique, as Markdown                                                   | no               |
 | `harness status [task]`     | Active and completed tasks, or one task in detail                                                | no               |
@@ -133,13 +133,13 @@ examples; most have `--json` for scripting. Every task command also takes
 harness quick "Rename the --verbose flag to --debug in src/cli.ts"
 harness quick "Bump the retry limit to 5" --validate --only unit
 
-# Bug fix with up to 2 correction rounds, Claude Code implementing, 30 minutes per step.
+# Bug fix without a correction round, Claude Code implementing, 30 minutes per step.
 harness fix "Login fails when the email has uppercase letters" \
-  --provider claude-code --max-corrections 2 --timeout 30m
+  --provider claude-code --max-corrections 0 --timeout 30m
 
 # Full feature. Mix providers per role and pick models.
 harness feature "Add CSV export to the report page" \
-  --agent planner=claude-code --agent implementer=codex --agent reviewer=claude-code \
+  --agent implementer=codex --agent reviewer=claude-code \
   --model reviewer=opus --fail-fast
 
 # Review your uncommitted changes, everything since main, or a task's branch.
@@ -196,9 +196,11 @@ rejected approval, an exhausted budget, no available provider, or
 
 Settings come from these layers. Later layers win, field by field:
 
-1. **Built-in defaults.** Planner, reviewer and architect use `claude-code`;
-   implementer, corrector and critic use `codex`. `fix` and `feature` get 3
-   correction rounds and `quick` gets 0. `architect` produces one proposal and one
+1. **Built-in defaults.** Reviewer and architect use `claude-code`;
+   implementer, corrector and critic use `codex`. Each agent is called at most
+   once per task: `feature` is implement → review → one correction if needed,
+   `fix` is implement → one correction if validation fails, and `quick` is one
+   implementation call. `maxCorrections` is 0 or 1 (default 1; `quick` 0). `architect` produces one proposal and one
    independent critique by default. It returns any remaining concerns with the
    proposal. Set `workflows.architect.maxRevisions` or pass `--max-revisions` to
    allow further rounds.
@@ -223,7 +225,7 @@ Within a layer, `workflows.defaults` applies to every workflow, and
   },
   "workflows": {
     "defaults": { "timeouts": { "validation": 1200000, "implementer": 3600000 } },
-    "fix": { "maxCorrections": 2, "agents": { "implementer": "claude-code" } },
+    "fix": { "maxCorrections": 0, "agents": { "implementer": "claude-code" } },
     "feature": { "models": { "reviewer": "opus" }, "validation": { "failFast": true } },
     "architect": { "maxRevisions": 2 }
   },
@@ -233,7 +235,7 @@ Within a layer, `workflows.defaults` applies to every workflow, and
 ```
 
 Timeouts are milliseconds in config files; flags also accept `90s`, `20m` or `1h30m`. Roles:
-`planner`, `implementer`, `reviewer`, `corrector` (feature, fix and quick),
+`implementer`, `reviewer`, `corrector` (feature, fix and quick; `planner` only in benchmarks),
 `architect` and `critic` (architect), and the `validation` step's timeout.
 
 Project config (`.harness/config.json`, committed with the code):
@@ -248,7 +250,7 @@ Project config (`.harness/config.json`, committed with the code):
   },
   "workflows": {
     "defaults": { "agents": { "reviewer": "codex" } },
-    "fix": { "maxCorrections": 1, "validation": { "only": ["unit"] } }
+    "fix": { "maxCorrections": 0, "validation": { "only": ["unit"] } }
   }
 }
 ```
