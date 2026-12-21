@@ -111,6 +111,8 @@ export interface WorkflowWorkspaceOptions {
   readonly cleanup?: WorkspaceCleanupPolicy;
   /** Opt in to a new task branch checked out in the project directory. */
   readonly projectCheckout?: boolean;
+  /** Extra warnings to report with the workspace (e.g. why a mode was not used). */
+  readonly notes?: readonly string[];
 }
 
 export interface WorkflowRunOptions {
@@ -546,7 +548,8 @@ export class WorkflowEngine {
       baseCommit,
       projectCheckout,
     } = created.workspace;
-    for (const warning of created.warnings) {
+    const warnings = [...(options.workspace.notes ?? []), ...created.warnings];
+    for (const warning of warnings) {
       this.options.logger?.warn(warning, { taskId: id });
     }
     return {
@@ -558,7 +561,7 @@ export class WorkflowEngine {
         baseCommit,
         ...(projectCheckout && { projectCheckout }),
       },
-      warnings: [...created.warnings],
+      warnings,
       lifecycle,
     };
   }

@@ -63,10 +63,10 @@ export function Handoff({ handoff: h }: { handoff: TaskHandoff }) {
             {h.uncommittedFiles === 1
               ? '1 changed file is'
               : `${String(h.uncommittedFiles)} changed files are`}{' '}
-            open in the {h.projectCheckout ? 'project folder' : 'worktree'}, not committed: the
-            harness never commits. Open {h.projectCheckout ? 'the project' : 'the worktree folder'}{' '}
-            in your IDE to review and commit them. Merging or pushing the branch leaves them out
-            until then.
+            open in the {h.projectCheckout ? 'project folder' : 'worktree'} and not committed (the
+            harness commits each round, so these came later). Open{' '}
+            {h.projectCheckout ? 'the project' : 'the worktree folder'} in your IDE to review and
+            commit them. Merging or pushing the branch leaves them out until then.
           </Notice>
         )}
         {h.commitsAhead === 0 && !(h.uncommittedFiles !== null && h.uncommittedFiles > 0) && (

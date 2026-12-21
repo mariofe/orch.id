@@ -362,7 +362,7 @@ export function NewTask({
       workflow: kind,
       ...(title && { title }),
       ...(base && { base }),
-      ...(form.get('projectCheckout') === 'on' && { projectCheckout: true }),
+      ...(form.get('worktree') === 'on' && { projectCheckout: false }),
       settings: { agents: keep(agents), models: keep(models) },
     };
     setBusy(true);
@@ -428,10 +428,15 @@ export function NewTask({
         </label>
         {(kind === 'auto' || kind === 'quick' || kind === 'fix' || kind === 'feature') && (
           <label className="checkbox">
-            <input type="checkbox" name="projectCheckout" />
+            <input type="checkbox" name="worktree" />
             <span>
-              Edit on a task branch in the project folder
-              <small> Requires a clean checkout. The task branch stays checked out.</small>
+              Use a separate worktree, leave my checkout alone
+              <small>
+                {' '}
+                By default the task branch is created and checked out in your project folder, and
+                stays checked out. A checkout with uncommitted changes, or on another task's branch,
+                gets a worktree anyway.
+              </small>
             </span>
           </label>
         )}

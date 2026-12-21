@@ -192,6 +192,26 @@ export class WorkspaceManager implements WorkspaceLifecycle {
     });
   }
 
+  /**
+   * Why a task can't use the project checkout right now (uncommitted changes,
+   * a Git operation in progress, another task using it), or null. Read-only.
+   */
+  async projectCheckoutProblem(repository: string): Promise<string | null> {
+    const info = await this.detect(repository);
+    if (info.operationInProgress) return `a Git operation is in progress in ${info.root}`;
+    if (info.status.dirty) return `${info.root} has uncommitted changes`;
+    // A new task would start from another task's unreviewed work, and that
+    // task could no longer be resumed there.
+    if (info.branch?.startsWith(this.branchPrefix))
+      return `${info.root} is on the task branch ${info.branch}; switch back to your own branch to work there`;
+    const gitDir = await this.#git.output(['rev-parse', '--absolute-git-dir'], info.root);
+    const holder = await new FileLeases(path.join(gitDir, 'orch-ai'))
+      .inspect('checkout')
+      .catch(() => undefined);
+    if (holder && holder.alive !== false) return `another task is using ${info.root}`;
+    return null;
+  }
+
   async #withCheckoutLease<T>(root: string, work: () => Promise<T>): Promise<T> {
     const gitDir = await this.#git.output(['rev-parse', '--absolute-git-dir'], root);
     const leases = new FileLeases(path.join(gitDir, 'orch-ai'));

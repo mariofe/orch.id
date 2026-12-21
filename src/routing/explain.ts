@@ -5,10 +5,10 @@ import { TASK_CATEGORIES } from './categories.js';
 import type { RoutingDecision } from './router.js';
 
 const WORKFLOW_SHAPE: Readonly<Record<WorkflowKind, string>> = {
-  quick: 'implement → commit; writes in a task worktree',
-  fix: 'implement → validate → correct (bounded); writes in a task worktree',
+  quick: 'implement → commit; writes on a task branch',
+  fix: 'implement → validate → correct (bounded); writes on a task branch',
   feature:
-    'plan → implement → validate → review → one correction if needed → your approval; writes in a task worktree',
+    'plan → implement → validate → review → one correction if needed → your approval; writes on a task branch',
   review: 'read-only review of existing changes',
   architect: 'proposal → independent critique; optional revisions; read-only',
 };

@@ -114,6 +114,11 @@ export interface StartTaskOptions extends TaskRunHooks {
   readonly requirements: string;
   readonly title?: string;
   readonly taskId?: string;
+  /**
+   * true: work in the project checkout (fails if it isn't clean). false: a
+   * separate worktree. Unset: `workspaces.mode`, falling back to a worktree
+   * (with a warning) when the checkout can't be used.
+   */
   readonly projectCheckout?: boolean;
   readonly settings: ResolvedWorkflowSettings;
   /** `TaskRouter.route(...).stored`: stored with the task; sets its budget and fallbacks. */
@@ -200,7 +205,8 @@ export class TaskService {
   ): Promise<WorkflowRunResult<FeatureResult | DevelopmentResult>> {
     const { root } = await detectRepository(this.deps.git, options.repository);
     const requestedBase = options.base ?? 'HEAD';
-    const base = options.projectCheckout
+    const { projectCheckout, notes } = await this.#workspaceMode(root, options.projectCheckout);
+    const base = projectCheckout
       ? await this.deps.workspaces.resolveBase(root, requestedBase)
       : requestedBase;
     const validationPlan = await this.prepareValidation({
@@ -215,7 +221,8 @@ export class TaskService {
       repository: root,
       base,
       requirements: options.requirements,
-      ...(options.projectCheckout && { projectCheckout: true }),
+      ...(projectCheckout && { projectCheckout: true }),
+      ...(notes.length > 0 && { workspaceNotes: notes }),
       ...(options.title !== undefined && { title: options.title }),
       ...(validationPlan && { validationPlan }),
       validationSelection: { only: s.validation.only, failFast: s.validation.failFast },
@@ -227,6 +234,24 @@ export class TaskService {
       workflowOptions: { timeouts: s.timeouts },
       ...this.#hooks(options),
     });
+  }
+
+  /** Explicit choice wins; otherwise the configured mode, if the checkout can take a task. */
+  async #workspaceMode(
+    root: string,
+    requested: boolean | undefined,
+  ): Promise<{ projectCheckout: boolean; notes: string[] }> {
+    if (requested !== undefined) return { projectCheckout: requested, notes: [] };
+    if (this.deps.config.workspaces.mode !== 'project-checkout')
+      return { projectCheckout: false, notes: [] };
+    const problem = await this.deps.workspaces.projectCheckoutProblem(root);
+    if (problem === null) return { projectCheckout: true, notes: [] };
+    return {
+      projectCheckout: false,
+      notes: [
+        `Working in a separate worktree instead of your checkout: ${problem}. Its branch stays checked out there; to check it out in your repository, remove the worktree first (git worktree remove <path>).`,
+      ],
+    };
   }
 
   async review(options: ReviewTaskOptions): Promise<WorkflowRunResult<ReviewResult>> {

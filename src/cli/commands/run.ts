@@ -48,6 +48,8 @@ interface TaskFlags extends RoutingFlags {
   readonly base?: string;
   readonly title?: string;
   readonly taskId?: string;
+  /** quick, fix, feature: a separate worktree instead of the project checkout. */
+  readonly worktree?: boolean;
   /** review: a task's branch to review. */
   readonly task?: string;
   readonly failOnFindings?: boolean;
@@ -87,7 +89,8 @@ export function registerDevelopmentCommand(
     .argument('<task>', 'what to do, in your words')
     .option('-b, --base <ref>', 'commit to start from', 'HEAD')
     .option('--title <text>', 'short title (branch name, commit messages)')
-    .option('--task-id <id>', 'task id (default: derived from the task)');
+    .option('--task-id <id>', 'task id (default: derived from the task)')
+    .option('--worktree', 'work in a separate Git worktree instead of your checkout');
   addAgentOptions(command, kind);
   command.option(
     '--max-corrections <n>',
@@ -100,7 +103,7 @@ export function registerDevelopmentCommand(
   addRoutingOptions(command);
   command.addHelpText(
     'after',
-    `\nExample:\n  $ ${DEVELOPMENT[kind].example}\n\nThe work happens in its own Git worktree and branch; your checkout is never touched.${kind === 'feature' ? '\nWithout a terminal the run pauses before the final approval; continue with harness resume.' : ''}${DRY_RUN_HELP}`,
+    `\nExample:\n  $ ${DEVELOPMENT[kind].example}\n\nThe work happens on a new task branch, checked out in your repository and left checked out when the task ends (it needs a clean checkout; otherwise, or with --worktree, a separate Git worktree is used). Set workspaces.mode to "worktree" to never touch your checkout.${kind === 'feature' ? '\nWithout a terminal the run pauses before the final approval; continue with harness resume.' : ''}${DRY_RUN_HELP}`,
   );
   command.action(async (task: string, flags: TaskFlags) => {
     await routeAndRun(ctx, flags, { text: task, workflows: [kind] });
@@ -173,6 +176,10 @@ function addAutoOptions(command: Command): Command {
     .option('-b, --base <ref>', 'commit to start from (review: changes since this commit)')
     .option('--title <text>', 'short title')
     .option('--task-id <id>', 'task id (quick, fix, feature)')
+    .option(
+      '--worktree',
+      'quick, fix, feature: work in a separate Git worktree instead of your checkout',
+    )
     .option('-o, --output <file>', 'architect: also write the proposal (Markdown) to this file')
     .option('--max-corrections <n>', 'correction rounds, 0 or 1', integer('--max-corrections'))
     .option('--max-revisions <n>', 'architect revision rounds', integer('--max-revisions'));
@@ -330,6 +337,7 @@ async function execute(
         ...(flags.base !== undefined && { base: flags.base }),
         ...(flags.title !== undefined && { title: flags.title }),
         ...(flags.taskId !== undefined && { taskId: flags.taskId }),
+        ...(flags.worktree === true && { projectCheckout: false }),
         approve: terminalApproval(ctx.io, { whenNonInteractive: 'defer' }),
         approveValidation: terminalValidationApprover(ctx.io),
       });

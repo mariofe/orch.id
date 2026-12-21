@@ -148,6 +148,8 @@ export interface DevelopmentRunOptions {
   readonly maxCorrections?: number;
   readonly taskId?: string;
   readonly projectCheckout?: boolean;
+  /** Warnings reported with the workspace (e.g. why the project checkout was not used). */
+  readonly workspaceNotes?: readonly string[];
   /** Default `keep`: the branch is what you review and merge. */
   readonly cleanup?: WorkspaceCleanupPolicy;
   readonly signal?: AbortSignal;
@@ -242,6 +244,7 @@ export async function runDevelopmentWorkflow(
         description: options.title ?? options.requirements.slice(0, 40),
         cleanup: taskOptions.cleanup,
         ...(options.projectCheckout && { projectCheckout: true }),
+        ...(options.workspaceNotes && { notes: options.workspaceNotes }),
         ...(options.taskId !== undefined && { taskId: options.taskId }),
       },
       ...(options.approve && { approvals: options.approve }),

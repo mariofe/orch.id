@@ -6,7 +6,7 @@ A reusable orchestration harness that drives external coding agents, initially t
 software-development workflows across repositories.
 
 > **Status:** early, but usable from the command line: five workflows (`quick`, `fix`,
-> `feature`, `review`, `architect`), isolated Git worktrees per task, command-based
+> `feature`, `review`, `architect`), a Git branch per task (in your checkout or an isolated worktree), command-based
 > validation, independent review, reviewed project memory, and durable task state with
 > resume and cancel, and explainable routing of tasks to workflows, providers and
 > models with fallbacks and budgets, plus a benchmark framework to compare strategies.
@@ -70,10 +70,18 @@ git add .harness && git commit -m "Add harness project config"
 harness fix "The date picker shows yesterday for users east of UTC"
 ```
 
-Nothing is merged or pushed for you. Every code-changing task works in its own
-worktree and branch (`harness/<task>`) and commits its work there, with a message
-describing the change (title, plan summary, what the agent changed, files); you
-inspect it with `harness diff` and merge it with Git yourself.
+Nothing is merged or pushed for you. Every code-changing task works on its own
+branch (`harness/<task>`) and commits its work there, with a message describing the
+change (title, plan summary, what the agent changed, files).
+
+By default the branch is created and **checked out in your repository**, and stays
+checked out when the task ends: your IDE shows it, and you can switch away and back
+with plain `git switch`. This needs a clean checkout. When yours has uncommitted
+changes, a Git operation in progress, or another task's branch checked out, the task
+uses a separate worktree instead and says so (its branch stays checked out there).
+Pass `--worktree` (or tick the option in the dashboard) to always leave your checkout
+alone, or set `"workspaces": { "mode": "worktree" }`. Inspect with `harness diff` and
+merge with Git yourself.
 
 ## Local web dashboard
 
@@ -102,10 +110,10 @@ to use a particular harness configuration. The CLI continues to work independent
 The browser uses the same providers, task checkpoints, worktrees, validation
 authorization, and memory review as the CLI. Select a workflow or let routing
 choose it, and override the agent or model per role when creating a task.
-For Quick, Fix, or Feature work, select **Edit on a task branch in the project
-folder** to use your current checkout. Start with a clean checkout and keep
-the task branch checked out while the task runs. orch.id leaves that branch
-checked out when the task ends. The default uses a separate worktree.
+Quick, Fix and Feature work happens on a task branch checked out in your project
+folder (if the checkout is clean), and orch.id leaves that branch checked out when
+the task ends. Keep it checked out while the task runs. Select **Use a separate
+worktree** to leave your checkout alone.
 Press `N` for a new task or `/` to search the queue. Open a task to follow its
 execution path, inspect logs, diffs, validation and review, or act on an
 approval. **Decide later** pauses an approval checkpoint so you can resume it.
@@ -147,9 +155,9 @@ and project-level authorization before exposing the API.
 | `harness init`              | Proposes `.harness/config.json` and project memory; writes only what you approve                 | `.harness/` only |
 | `harness run "task"`        | Picks the workflow from the request (see [routing](docs/routing.md)), then runs it               | depends          |
 | `harness route "task"`      | Dry run: which category, workflow, providers, models and budget, and why                         | no               |
-| `harness quick "task"`      | One agent makes a small change and commits it on a task branch                                   | worktree         |
-| `harness fix "task"`        | Implement → validate → one correction if validation fails                                        | worktree         |
-| `harness feature "task"`    | Plan → implement → validate → independent review → one correction if needed → your approval      | worktree         |
+| `harness quick "task"`      | One agent makes a small change and commits it on a task branch                                   | task branch      |
+| `harness fix "task"`        | Implement → validate → one correction if validation fails                                        | task branch      |
+| `harness feature "task"`    | Plan → implement → validate → independent review → one correction if needed → your approval      | task branch      |
 | `harness review [focus]`    | Independent, read-only review of existing changes                                                | no               |
 | `harness architect "task"`  | Proposal and independent critique, as Markdown                                                   | no               |
 | `harness status [task]`     | Active and completed tasks, or one task in detail                                                | no               |
@@ -267,7 +275,7 @@ Within a layer, `workflows.defaults` applies to every workflow, and
     "feature": { "models": { "reviewer": "opus" }, "validation": { "failFast": true } },
     "architect": { "maxRevisions": 2 }
   },
-  "workspaces": { "root": "/Users/me/harness-worktrees" },
+  "workspaces": { "mode": "project-checkout", "root": "/Users/me/harness-worktrees" },
   "context": { "maxTokens": 24000, "compaction": { "contextWindows": { "codex": 272000 } } }
 }
 ```

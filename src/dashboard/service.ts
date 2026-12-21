@@ -536,7 +536,7 @@ export class DashboardService {
       if (decision.workflow === 'architect') return this.container.taskService.architect(options);
       return this.container.taskService.start(decision.workflow, {
         ...options,
-        ...(input.projectCheckout && { projectCheckout: true }),
+        ...(input.projectCheckout !== undefined && { projectCheckout: input.projectCheckout }),
       });
     });
     return job.row;
@@ -579,7 +579,8 @@ export class DashboardService {
       requirements: task.requirements.text,
       workflow: task.options.workflow,
       base: task.baseCommit ?? task.options.base,
-      ...(projectCheckout && { projectCheckout: true }),
+      // A retry works where the original did.
+      ...(task.workspace !== null && { projectCheckout }),
       settings: { agents: task.options.agents, models: task.options.models },
     });
   }

@@ -426,8 +426,15 @@ and refs, objects and config are shared with the main repository.
 
 Rules. Keep them when changing this module:
 
-- **Default to isolated worktrees.** Only explicit project-checkout mode may
-  create a new branch in the user's checkout. It requires a clean checkout with
+- **Default to the project checkout, fall back to a worktree.** The user chose
+  `workspaces.mode: 'project-checkout'` as the default (global config only, never
+  a project setting), so the task branch can be checked out in their repository.
+  `TaskService` uses it only when `projectCheckoutProblem` finds none (no
+  uncommitted changes, no Git operation, not on a task branch, no live lease);
+  otherwise it falls back to a worktree and reports why as a workspace warning.
+  An explicit choice (`--worktree`, the dashboard option, `projectCheckout`)
+  is never overridden, and an explicit project checkout fails rather than falls
+  back. Project-checkout mode requires a clean checkout with
   no Git operation in progress and holds a lease in the Git directory for the
   duration of execution. A resume must check the same branch under that lease.
   Leave the branch checked out when the run stops. Never remove the project

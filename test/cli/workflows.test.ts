@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -24,13 +25,53 @@ const harnessHome = useHarnessHomes();
 const project = (options?: Parameters<typeof makeProject>[1]) => makeProject(createRepo, options);
 
 describe('harness quick', () => {
-  it('makes one change on a task branch and leaves the checkout alone', async () => {
+  it('works on a task branch in the checkout by default, so it can be checked out at once', async () => {
+    const repo = await project({ validation: false });
+    const a = agents({ implement: writeGreet(GOOD) });
+    const { run } = cli(harnessHome(), repo.root, a.providers);
+    const result = await run(['quick', 'Greet people by name']);
+    expect(result.code).toBe(0);
+    const taskId = taskIdFrom(result.out);
+    expect(a.calls[0]?.request.workingDirectory).toBe(repo.root);
+    // The task branch is checked out in the user's repository, committed and clean.
+    expect(await repo.sh(['branch', '--show-current'])).toBe(`harness/${taskId}`);
+    expect(await repo.sh(['status', '--porcelain'])).toBe('');
+    expect(await repo.read('src/greet.mjs')).toBe(GOOD);
+    expect(await repo.sh(['worktree', 'list', '--porcelain'])).not.toContain('worktrees/');
+    // Switching away and back works: no worktree holds the branch.
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-C', repo.root, ...args], { stdio: 'pipe' });
+    git('switch', 'main');
+    git('switch', `harness/${taskId}`);
+
+    // Still on the task branch: the next task gets a worktree and says why.
+    const next = await run(['quick', 'Another change']);
+    expect(next.err).toMatch(
+      /Working in a separate worktree instead of your checkout: .* is on the task branch/,
+    );
+  });
+
+  it('uses a worktree, and never touches your edits, when the checkout has uncommitted changes', async () => {
+    const repo = await project({ validation: false });
+    await repo.write('notes.txt', 'my own work\n');
+    const a = agents({ implement: writeGreet(GOOD) });
+    const result = await cli(harnessHome(), repo.root, a.providers).run(['quick', 'Greet by name']);
+    expect(result.code).toBe(0);
+    expect(result.err).toMatch(
+      /separate worktree instead of your checkout: .* has uncommitted changes/,
+    );
+    expect(a.calls[0]?.request.workingDirectory).not.toBe(repo.root);
+    expect(await repo.sh(['branch', '--show-current'])).toBe('main');
+    expect(await repo.sh(['status', '--porcelain'])).toBe('?? notes.txt');
+  });
+
+  it('makes one change in a worktree with --worktree and leaves the checkout alone', async () => {
     const repo = await project({ validation: false });
     const a = agents({ implement: writeGreet(GOOD) });
     const home = harnessHome();
     const { run } = cli(home, repo.root, a.providers);
 
-    const result = await run(['quick', 'Greet people by name']);
+    const result = await run(['quick', 'Greet people by name', '--worktree']);
     expect(result.code).toBe(0);
     expect(result.out).toMatch(/✓ quick succeeded: task greet-people-by-name-/);
     expect(result.out).toMatch(/Validation {3}not run/);
@@ -71,7 +112,11 @@ describe('harness quick', () => {
     });
     const home = harnessHome();
     const viaProject = agents({});
-    const first = await cli(home, repo.root, viaProject.providers).run(['quick', 'Task one']);
+    const first = await cli(home, repo.root, viaProject.providers).run([
+      'quick',
+      'Task one',
+      '--worktree',
+    ]);
     expect(first.code).toBe(0);
     expect(viaProject.roles()).toEqual(['implementer:claude-code']);
     expect(first.err).toMatch(/implementer claude-code \(CLI default model\), 2m {2}\[project\]/);
@@ -324,7 +369,11 @@ describe('harness review', () => {
     const repo = await project({ validation: false });
     const home = harnessHome();
     const a = agents({});
-    const quick = await cli(home, repo.root, a.providers).run(['quick', 'Greet by name']);
+    const quick = await cli(home, repo.root, a.providers).run([
+      'quick',
+      'Greet by name',
+      '--worktree',
+    ]);
     const taskId = taskIdFrom(quick.out);
     const review = await cli(home, repo.root, a.providers).run([
       'review',
