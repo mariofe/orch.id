@@ -82,7 +82,7 @@ src/
                     workflow.ts (one builder; feature, fix and quick variants), run.ts
                     (runDevelopmentWorkflow, resume), task-state.ts, context.ts
     review/         Read-only review of existing changes (snapshot → reviewer)
-    architect/      Proposal → critique → revision (all read-only), Markdown output
+    architect/      Proposal → critique, optional revisions (read-only), Markdown output
     tasks.ts        TaskService: the library API behind the CLI (start, review, architect,
                     init, resume, cancel, list, find, diff, project checks)
   orchestration/    orchestrator.ts (WorkflowEngine), state-machine.ts (run lifecycle),
@@ -298,7 +298,8 @@ cli ──► container ──► orchestration ──► workflows, context, pe
   always kept.
 - `review` and `architect` are read-only: every agent step uses `mode: 'read-only'`
   and a fresh session. The critic never sees earlier critiques (`agent:critic` is
-  excluded), so each critique is independent.
+  excluded), so each critique is independent. Architect defaults to one proposal
+  and one critique, returning any remaining concerns. Revisions require opt-in.
 - Tests: `test/cli/workflows.test.ts` drives the real program against real Git
   repositories with mock providers registered under the real ids
   (`createContainer(config, { providers, harnessHome })`).

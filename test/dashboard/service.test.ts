@@ -8,7 +8,7 @@ import path from 'node:path';
 import { acceptDashboardRequest, createDashboardServer } from '../../src/dashboard/http.js';
 import { MockAgentProvider } from '../../src/providers/mock/mock-provider.js';
 import { DashboardService } from '../../src/dashboard/service.js';
-import { agents, cli, makeProject, useHarnessHomes } from '../cli/harness.js';
+import { agents, cli, makeProject, REVISE, useHarnessHomes } from '../cli/harness.js';
 import { useGitSandbox } from '../workspace/git-repo.js';
 
 const { createRepo } = useGitSandbox();
@@ -43,7 +43,7 @@ describe('dashboard origin checks', () => {
 describe('dashboard task and project integration', () => {
   it('automatically runs advice-only UI requests in Architect', async () => {
     const repo = await makeProject(createRepo, { validation: false });
-    const agent = agents({});
+    const agent = agents({ critiques: [REVISE] });
     const dashboard = new DashboardService(cli(home(), repo.root, agent.providers).container);
     try {
       const project = await dashboard.addProject(repo.root);
@@ -58,9 +58,9 @@ describe('dashboard task and project integration', () => {
         const detail = await dashboard.detail(task.taskId);
         expect(detail.row).toMatchObject({ workflow: 'architect', status: 'succeeded' });
         expect(detail.architecture).toMatchObject({
-          accepted: true,
+          accepted: false,
           proposal: { title: expect.any(String), steps: ['Add tests', 'Refactor'] },
-          critique: { verdict: 'sound' },
+          critique: { verdict: 'revise' },
         });
         expect(detail.task?.workspace).toBeNull();
         expect(

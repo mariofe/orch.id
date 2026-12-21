@@ -3,7 +3,11 @@ import path from 'node:path';
 
 import type { Command } from 'commander';
 
-import { WORKFLOW_KINDS, type WorkflowKind } from '../../config/settings.js';
+import {
+  DEFAULT_ARCHITECT_REVISIONS,
+  WORKFLOW_KINDS,
+  type WorkflowKind,
+} from '../../config/settings.js';
 import type { Container } from '../../container.js';
 import type { WorkflowRunResult } from '../../orchestration/orchestrator.js';
 import { TASK_CATEGORIES } from '../../routing/categories.js';
@@ -135,7 +139,7 @@ export function registerArchitectCommand(program: Command, ctx: CommandContext):
   const command = program
     .command('architect')
     .description(
-      'Propose an architecture, have it critiqued independently and revised (read-only: no code changes)',
+      'Propose an architecture and get an independent critique, with optional revisions (read-only)',
     )
     .argument('<task>', 'what to design')
     .option('-b, --base <ref>', 'commit to study', 'HEAD')
@@ -143,7 +147,7 @@ export function registerArchitectCommand(program: Command, ctx: CommandContext):
     .option('-o, --output <file>', 'also write the proposal (Markdown) to this file')
     .option(
       '--max-revisions <n>',
-      'revision rounds after the first proposal (default 1)',
+      `revision rounds after the first proposal (default ${DEFAULT_ARCHITECT_REVISIONS})`,
       integer('--max-revisions'),
     );
   addAgentOptions(command, 'architect');

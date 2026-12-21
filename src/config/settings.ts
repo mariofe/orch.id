@@ -23,6 +23,7 @@ import { HarnessError } from '../core/errors.js';
 
 export const WORKFLOW_KINDS = ['quick', 'fix', 'feature', 'review', 'architect'] as const;
 export type WorkflowKind = (typeof WORKFLOW_KINDS)[number];
+export const DEFAULT_ARCHITECT_REVISIONS = 0;
 
 export const WORKFLOW_ROLES = [
   'planner',
@@ -184,7 +185,7 @@ export function resolveWorkflowSettings(
   origins['timeouts.validation'] = 'default';
   let maxCorrections = DEFAULT_MAX_CORRECTIONS[kind];
   origins['maxCorrections'] = 'default';
-  let maxRevisions = 1;
+  let maxRevisions = DEFAULT_ARCHITECT_REVISIONS;
   origins['maxRevisions'] = 'default';
   let run = kind !== 'quick';
   origins['validation.run'] = 'default';

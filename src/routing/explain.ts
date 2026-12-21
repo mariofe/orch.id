@@ -10,7 +10,7 @@ const WORKFLOW_SHAPE: Readonly<Record<WorkflowKind, string>> = {
   feature:
     'plan → implement → validate → review → correct → your approval; writes in a task worktree',
   review: 'read-only review of existing changes',
-  architect: 'proposal → critique → revision; read-only',
+  architect: 'proposal → independent critique; optional revisions; read-only',
 };
 
 const BUDGET_LABELS: Readonly<Record<BudgetField, string>> = {

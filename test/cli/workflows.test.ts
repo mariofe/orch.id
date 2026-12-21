@@ -359,7 +359,14 @@ describe('harness architect', () => {
     const a = agents({ critiques: [REVISE, SOUND] });
     const output = path.join(repo.dir, 'proposal.md');
     const { run } = cli(harnessHome(), repo.root, a.providers);
-    const result = await run(['architect', 'Design a greeting service', '-o', output]);
+    const result = await run([
+      'architect',
+      'Design a greeting service',
+      '--max-revisions',
+      '1',
+      '-o',
+      output,
+    ]);
     expect(result.code).toBe(0);
     expect(a.roles()).toEqual([
       'architect:claude-code',
@@ -387,15 +394,10 @@ describe('harness architect', () => {
     expect(await repo.sh(['status', '--porcelain'])).toBe('');
   });
 
-  it('reports remaining concerns when revisions run out', async () => {
+  it('reports remaining concerns after one critique by default', async () => {
     const repo = await project({ validation: false });
     const a = agents({ critiques: [REVISE] });
-    const result = await cli(harnessHome(), repo.root, a.providers).run([
-      'architect',
-      'Design it',
-      '--max-revisions',
-      '0',
-    ]);
+    const result = await cli(harnessHome(), repo.root, a.providers).run(['architect', 'Design it']);
     expect(result.code).toBe(0);
     expect(a.roles()).toEqual(['architect:claude-code', 'critic:codex']);
     expect(result.err).toMatch(/1 blocker\/major concern\(s\) remain after 0 revision/);

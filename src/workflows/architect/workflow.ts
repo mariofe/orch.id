@@ -1,3 +1,4 @@
+import { DEFAULT_ARCHITECT_REVISIONS } from '../../config/settings.js';
 import { ContextBuilder } from '../../context/builder.js';
 import type { AgentRole, ContextItem } from '../../context/types.js';
 import type { ProjectKnowledgeStore } from '../../context/knowledge.js';
@@ -34,7 +35,7 @@ export interface ArchitectWorkflowOptions {
   readonly agents?: Partial<Record<'architect' | 'critic', string>>;
   readonly models?: Partial<Record<'architect' | 'critic', string>>;
   readonly timeouts?: Partial<Record<'architect' | 'critic', number>>;
-  /** Revisions after the first proposal. Default 1, max 5. */
+  /** Optional revisions after critique. Default 0, max 5. */
   readonly maxRevisions?: number;
   readonly context?: {
     readonly builder?: ContextBuilder;
@@ -54,7 +55,7 @@ export interface ArchitectWorkflowOptions {
  * conversation or an earlier critique.
  */
 export function createArchitectWorkflow(options: ArchitectWorkflowOptions = {}) {
-  const maxRevisions = options.maxRevisions ?? 1;
+  const maxRevisions = options.maxRevisions ?? DEFAULT_ARCHITECT_REVISIONS;
   if (!Number.isInteger(maxRevisions) || maxRevisions < 0 || maxRevisions > MAX_REVISIONS_LIMIT) {
     throw new WorkflowError(
       'INVALID_DEFINITION',
@@ -223,7 +224,7 @@ export function createArchitectWorkflow(options: ArchitectWorkflowOptions = {}) 
 
   return defineWorkflow({
     id: ARCHITECT_WORKFLOW_ID,
-    description: 'Architecture proposal, independent critique and revision (no code changes)',
+    description: 'Architecture proposal, independent critique and optional revisions (read-only)',
     input: ArchitectInputSchema,
     output: ArchitectResultSchema,
     steps: [propose, critique, decide, ...(maxRevisions > 0 ? [revise] : [])],

@@ -113,7 +113,7 @@ and project-level authorization before exposing the API.
 | `harness fix "task"`        | Implement → validate → bounded corrections until validation passes                               | worktree         |
 | `harness feature "task"`    | Plan → implement → validate → independent review → corrections → your approval                   | worktree         |
 | `harness review [focus]`    | Independent, read-only review of existing changes                                                | no               |
-| `harness architect "task"`  | Proposal → independent critique → revision, as Markdown                                          | no               |
+| `harness architect "task"`  | Proposal and independent critique, as Markdown                                                   | no               |
 | `harness status [task]`     | Active and completed tasks, or one task in detail                                                | no               |
 | `harness resume <task>`     | Continues an interrupted or paused task from its last checkpoint                                 |                  |
 | `harness cancel <task>`     | Stops a running or paused task; keeps its worktree                                               | no               |
@@ -147,7 +147,7 @@ harness review
 harness review --base main "Look closely at error handling" --fail-on-findings
 harness review --task csv-export-20261218-1012
 
-# Architecture proposal with two critique/revision rounds, saved as Markdown.
+# Architecture proposal with up to two optional revisions, saved as Markdown.
 harness architect "Split billing into its own service" --max-revisions 2 -o billing.md
 
 # Let the harness pick the workflow, or just see what it would pick.
@@ -198,7 +198,10 @@ Settings come from these layers. Later layers win, field by field:
 
 1. **Built-in defaults.** Planner, reviewer and architect use `claude-code`;
    implementer, corrector and critic use `codex`. `fix` and `feature` get 3
-   correction rounds, `quick` gets 0, and `architect` gets 1 revision.
+   correction rounds and `quick` gets 0. `architect` produces one proposal and one
+   independent critique by default. It returns any remaining concerns with the
+   proposal. Set `workflows.architect.maxRevisions` or pass `--max-revisions` to
+   allow further rounds.
 2. **Global** `~/.codexclaude-harness/config.json` (or `$HARNESS_HOME/config.json`),
    then a file passed with `--config <path>`. These may set anything below.
 3. **Project** `.harness/config.json` in the repository: the `workflows` block, and
