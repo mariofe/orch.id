@@ -112,6 +112,61 @@ export async function collectChanges(
   };
 }
 
+/** The working state as a tree (see `GitClient.writeWorkingTree`) and its changes. */
+export interface WorkingSnapshot {
+  /** Tree id of the working state; equal ids mean identical content. */
+  readonly tree: string;
+  readonly baseCommit: string;
+  readonly headCommit: string;
+  /** Every change against the base, untracked files included (as added). */
+  readonly files: readonly FileChange[];
+  readonly summary: ChangeSummary;
+  /** Unified diff base → tree, new files included. */
+  readonly diff: string;
+}
+
+/** Changes and diff between the base commit and a tree. Read-only apart from objects. */
+export async function collectTreeChanges(
+  git: GitClient,
+  worktree: string,
+  baseCommit: string,
+  tree: string,
+): Promise<Omit<WorkingSnapshot, 'headCommit'>> {
+  const diffArgs = ['diff', '--no-ext-diff', '--no-textconv', '-M'];
+  const [nameStatus, numstat, diff] = await Promise.all([
+    git.output([...diffArgs, '-z', '--name-status', baseCommit, tree, '--'], worktree),
+    git.output([...diffArgs, '-z', '--numstat', baseCommit, tree, '--'], worktree),
+    git.output([...diffArgs, baseCommit, tree, '--'], worktree),
+  ]);
+  const counts = parseNumstat(numstat);
+  const files: FileChange[] = parseNameStatus(nameStatus).map((entry) => {
+    const count = counts.get(entry.path);
+    return {
+      ...entry,
+      additions: count?.additions ?? null,
+      deletions: count?.deletions ?? null,
+      binary: count?.binary ?? false,
+    };
+  });
+  const sum = (pick: (f: FileChange) => number | null) =>
+    files.reduce((total, f) => total + (pick(f) ?? 0), 0);
+  return {
+    tree,
+    baseCommit,
+    files,
+    summary: {
+      filesChanged: files.length,
+      additions: sum((f) => f.additions),
+      deletions: sum((f) => f.deletions),
+      untrackedFiles: 0,
+      binaryFiles: files.filter((f) => f.binary).length,
+      commitsAhead: 0,
+      uncommitted: files.length > 0,
+    },
+    diff,
+  };
+}
+
 /** Full tracked diff (base → working tree) as unified diff text. */
 export async function trackedDiff(
   git: GitClient,

@@ -128,7 +128,12 @@ export type ReviewDecision = z.output<typeof ReviewDecisionSchema>;
 
 export const ChangeSnapshotSchema = z.object({
   round: z.number().int().positive(),
-  /** Commit on the task branch that the review looked at. */
+  /**
+   * Tree of the uncommitted working state that was validated and reviewed.
+   * `null` for the standalone review, which writes nothing to the repository.
+   */
+  tree: z.string().nullable(),
+  /** HEAD of the task branch (the base: the harness does not commit). */
   commit: z.string(),
   baseCommit: z.string(),
   files: z.array(

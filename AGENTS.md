@@ -536,9 +536,15 @@ invariants:
   rejecting: criteria are renumbered `AC-1…`, non-relative affected paths dropped.
 - **Success needs passing validation.** `decide` fails the run
   (`STEP_LIMIT_EXCEEDED`) when validation still fails after the correction or
-  corrections are off. `final-check` re-verifies validation, "the branch is exactly
-  the last commit" and "nothing uncommitted", and `FeatureResultSchema` refuses a
-  failed report or approval.
+  corrections are off. `final-check` re-verifies validation, "the working tree is
+  exactly the snapshot's tree" and "the branch did not move", and
+  `FeatureResultSchema` refuses a failed report or approval.
+- **Never commit the user's work.** The edits stay uncommitted so the user sees them
+  as local changes in their IDE. `snapshot` uses `WorkspaceManager.snapshot`
+  (`GitClient.writeWorkingTree`: a fresh temporary index from HEAD, `add -A`,
+  `write-tree`), which writes objects only, never the real index or refs. Don't copy
+  the real index for this: copied stat data can hide just-edited files. Only
+  benchmarks (private clones) and the opt-in task graph commit.
 - **The reviewer is independent.**
   - It never gets `sessionFrom` and always runs read-only.
   - Its prompt takes only requirements, the plan's (or given) criteria, `ChangeSnapshot` (from Git)

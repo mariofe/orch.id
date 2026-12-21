@@ -28,7 +28,7 @@ export function formatDevelopmentSuccess(
     `✓ ${kind} succeeded: task ${o.taskId} (${runTime(result.state)})`,
     `  Branch       ${o.branch}`,
     `  Worktree     ${result.state.workspace?.path ?? '?'}`,
-    `  Changes      ${String(o.changes.summary.filesChanged)} file(s), +${String(o.changes.summary.additions)}/-${String(o.changes.summary.deletions)} at ${o.headCommit.slice(0, 12)} (base ${o.baseCommit.slice(0, 12)})`,
+    `  Changes      ${String(o.changes.summary.filesChanged)} file(s), +${String(o.changes.summary.additions)}/-${String(o.changes.summary.deletions)}, uncommitted (base ${o.baseCommit.slice(0, 12)})`,
     `  Validation   ${o.validation ? `passed (${o.validation.results.map((r) => r.id).join(', ')})` : 'not run'}`,
   ];
   if (o.review)
@@ -38,7 +38,8 @@ export function formatDevelopmentSuccess(
   lines.push(
     '',
     `Inspect: harness diff ${o.taskId}`,
-    `Merge:   git merge ${o.branch}   (nothing was merged or pushed)`,
+    `Commit:  the changes are uncommitted in the worktree; review and commit them yourself`,
+    `         (nothing was committed, merged or pushed)`,
   );
   return `${lines.join('\n')}\n`;
 }

@@ -1,4 +1,6 @@
-import { devNull } from 'node:os';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { devNull, tmpdir } from 'node:os';
+import path from 'node:path';
 
 import { HarnessError } from '../core/errors.js';
 import { redactSecrets } from '../core/redact.js';
@@ -94,7 +96,32 @@ export class GitClient {
     );
   }
 
-  async #run(args: readonly string[], options: GitRunOptions): Promise<ProcessResult> {
+  /**
+   * Writes the working state (tracked edits plus untracked, non-ignored files)
+   * as a tree object and returns its id. Uses a temporary index, so
+   * the real index, refs, the working files and the user's staging are untouched.
+   * Only objects are written; nothing is committed.
+   */
+  async writeWorkingTree(cwd: string): Promise<string> {
+    const dir = await mkdtemp(path.join(tmpdir(), 'harness-index-'));
+    const index = path.join(dir, 'index');
+    try {
+      // A fresh index from HEAD, not a copy of the real one: a copied index
+      // can treat a just-edited file as unchanged ("racy" stat data).
+      const env = { GIT_INDEX_FILE: index };
+      await this.#run(['read-tree', 'HEAD'], { cwd }, env);
+      await this.#run(['add', '--all', '--', '.'], { cwd }, env);
+      return (await this.#run(['write-tree'], { cwd }, env)).stdout.trim();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  async #run(
+    args: readonly string[],
+    options: GitRunOptions,
+    extraEnv: Readonly<Record<string, string>> = {},
+  ): Promise<ProcessResult> {
     const fullArgs = ['-c', 'core.quotePath=false', '-c', 'color.ui=false', ...args];
     let result: ProcessResult;
     try {
@@ -108,6 +135,7 @@ export class GitClient {
           GIT_OPTIONAL_LOCKS: '0',
           LC_ALL: 'C',
           LANG: 'C',
+          ...extraEnv,
         },
         timeoutMs: 120_000,
         ...(options.signal && { signal: options.signal }),

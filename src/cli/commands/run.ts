@@ -59,7 +59,7 @@ interface TaskFlags extends RoutingFlags {
 const DEVELOPMENT: Record<'quick' | 'fix' | 'feature', { summary: string; example: string }> = {
   quick: {
     summary:
-      'Make a small change with one coding agent in an isolated worktree, and commit it on a task branch',
+      'Make a small change with one coding agent in an isolated worktree, left uncommitted on a task branch',
     example: 'harness quick "Rename the --verbose flag to --debug in src/cli.ts"',
   },
   fix: {

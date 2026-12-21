@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { execFileSync } from 'node:child_process';
 import { realpath } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
@@ -178,11 +177,14 @@ describe('dashboard task and project integration', () => {
         expect(changed).toHaveBeenCalledWith(row.taskId);
         const cliStatus = await localCli.run(['status', '--json']);
         expect(cliStatus.out).toContain(row.taskId);
-        expect(await repo.sh(['status', '--porcelain'])).toBe('');
         if (projectCheckout) {
+          // Nothing is committed: the task's edits are open changes on the task
+          // branch in the project folder, where the user's IDE shows them.
           expect(await repo.sh(['branch', '--show-current'])).toBe(`harness/${row.taskId}`);
-          execFileSync('git', ['switch', '--quiet', 'main'], { cwd: repo.root });
-          expect((await dashboard.diff(row.taskId)).diff).toBe(diff);
+          expect(await repo.sh(['status', '--porcelain'])).toBe(' M src/greet.mjs');
+          expect(await repo.sh(['rev-parse', 'HEAD'])).toBe(await repo.sh(['rev-parse', 'main']));
+        } else {
+          expect(await repo.sh(['status', '--porcelain'])).toBe('');
         }
       } finally {
         unsubscribe();

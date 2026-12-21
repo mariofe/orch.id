@@ -1,6 +1,6 @@
 import type { ValidationPlan } from '../../validation/authorization.js';
 import { ValidationRunReportSchema, type ValidationRunner } from '../../validation/runner.js';
-import type { ChangeSet } from '../../workspace/changes.js';
+import type { ChangeSet, WorkingSnapshot } from '../../workspace/changes.js';
 import type { RunWorkspace } from '../../workspace/lifecycle.js';
 import { defineWorkflow } from '../define.js';
 import { stepsFor } from '../steps.js';
@@ -66,11 +66,11 @@ export const MAX_CORRECTIONS_LIMIT = 1;
 export interface FeatureWorkspacePort {
   changes(taskId: string): Promise<ChangeSet>;
   diff(taskId: string): Promise<string>;
-  commit(
-    taskId: string,
-    message: string,
-    options?: { author?: { name: string; email: string } },
-  ): Promise<string | undefined>;
+  /**
+   * The working state as a tree and its changes. Must not commit, stage or
+   * change files: the task's edits stay uncommitted for the user.
+   */
+  snapshot(taskId: string): Promise<WorkingSnapshot>;
 }
 
 export interface FeatureWorkflowOptions {
@@ -89,8 +89,6 @@ export interface FeatureWorkflowOptions {
   readonly timeouts?: Partial<Record<FeatureRole | 'validation', number>>;
   /** Diff characters given to the reviewer. Default 60 000. */
   readonly maxDiffChars?: number;
-  /** Identity of the harness's per-round commits on the task branch. */
-  readonly commitAuthor?: { readonly name: string; readonly email: string };
   /**
    * Context assembly. Default: a new ContextBuilder with default budgets, no
    * project knowledge and no on-demand repository state.
@@ -113,8 +111,6 @@ const DEFAULT_TIMEOUTS: Readonly<Record<FeatureRole | 'validation', number>> = {
   corrector: 30 * 60_000,
   validation: 60 * 60_000,
 };
-
-const DEFAULT_AUTHOR = { name: 'orch.id', email: 'harness@localhost' };
 
 /**
  * Which stages a development workflow has. All variants share the same steps,
@@ -267,7 +263,6 @@ function buildDevelopmentWorkflow<TOutput>(
   const continueSession =
     (options.continueImplementationSession ?? true) && agents.corrector === agents.implementer;
   const maxDiffChars = options.maxDiffChars ?? 60_000;
-  const author = options.commitAuthor ?? DEFAULT_AUTHOR;
   const validationOptions = options.validation;
   const { workspaces } = options;
   const contextDeps = {
@@ -338,21 +333,18 @@ function buildDevelopmentWorkflow<TOutput>(
 
   const snapshot = step.tool({
     id: 'snapshot',
-    description: 'Commit the round on the task branch and collect the diff',
+    description: 'Record the uncommitted working state (as a Git tree) and collect the diff',
     output: ChangeSnapshotSchema,
     maxVisits: rounds,
     run: async (ctx): Promise<ChangeSnapshot> => {
       const workspace = requireWorkspace(ctx);
       const round = ctx.visits('snapshot');
-      await workspaces.commit(
-        workspace.taskId,
-        `${ctx.input.title ?? 'harness task'} (round ${String(round)})`,
-        { author },
-      );
-      const changes = await workspaces.changes(workspace.taskId);
-      const diff = await workspaces.diff(workspace.taskId);
+      // Nothing is committed: the changes stay uncommitted for the user's Git tools.
+      const changes = await workspaces.snapshot(workspace.taskId);
+      const { diff } = changes;
       return {
         round,
+        tree: changes.tree,
         commit: changes.headCommit,
         baseCommit: workspace.baseCommit,
         files: changes.files.map((f) => ({
@@ -466,15 +458,19 @@ function buildDevelopmentWorkflow<TOutput>(
       ) {
         issues.push('The review did not approve');
       }
-      const committed = ctx.require(snapshot);
-      const current = await workspaces.changes(requireWorkspace(ctx).taskId);
-      if (current.headCommit !== committed.commit) {
+      const checked = ctx.require(snapshot);
+      const current = await workspaces.snapshot(requireWorkspace(ctx).taskId);
+      if (current.tree !== checked.tree) {
         issues.push(
-          `The branch moved after the last commit (${committed.commit.slice(0, 12)} → ${current.headCommit.slice(0, 12)})`,
+          `The files changed after the last ${variant.review ? 'validation or review' : 'validation'}`,
         );
       }
-      if (current.summary.uncommitted) issues.push('Uncommitted changes appeared after the commit');
-      if (current.summary.commitsAhead === 0) issues.push('The implementation produced no changes');
+      if (current.headCommit !== checked.commit) {
+        issues.push(
+          `The branch moved (${checked.commit.slice(0, 12)} → ${current.headCommit.slice(0, 12)})`,
+        );
+      }
+      if (current.summary.filesChanged === 0) issues.push('The implementation produced no changes');
       return { passed: issues.length === 0, issues };
     },
     next: variant.approval ? 'final-approval' : END,
@@ -652,7 +648,7 @@ function approvalRequest(ctx: WorkflowContext<FeatureInput>) {
     title: `Approve changes on ${workspace.branch}?`,
     summary: [
       `Requirements: ${ctx.input.title ?? ctx.input.requirements.slice(0, 200)}`,
-      `Changes: ${String(snapshot?.summary.filesChanged ?? 0)} files, +${String(snapshot?.summary.additions ?? 0)}/-${String(snapshot?.summary.deletions ?? 0)} at ${snapshot?.commit.slice(0, 12) ?? '?'} (base ${workspace.baseCommit.slice(0, 12)})`,
+      `Changes: ${String(snapshot?.summary.filesChanged ?? 0)} files, +${String(snapshot?.summary.additions ?? 0)}/-${String(snapshot?.summary.deletions ?? 0)}, uncommitted on ${workspace.branch} (base ${workspace.baseCommit.slice(0, 12)})`,
       `Validation: passed (${checks})`,
       `Review: ${review?.verdict ?? '?'}: ${review?.summary ?? ''}`,
       ...(corrections > 0 && review

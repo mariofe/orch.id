@@ -44,7 +44,7 @@ describe('harness quick', () => {
     const taskId = taskIdFrom(result.out);
     const diff = await run(['diff', taskId]);
     expect(diff.code).toBe(0);
-    expect(diff.out).toMatch(/1 file\(s\), \+2\/-2, 1 commit\(s\) ahead/);
+    expect(diff.out).toMatch(/1 file\(s\), \+2\/-2, 0 commit\(s\) ahead.*with uncommitted changes/);
     expect(diff.out).toContain('+  return `Hello, ${name}!`;');
     const stat = await run(['diff', taskId.slice(0, 20), '--stat']);
     expect(stat.out).not.toContain('Hello, ${name}');

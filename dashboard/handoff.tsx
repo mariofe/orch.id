@@ -60,12 +60,16 @@ export function Handoff({ handoff: h }: { handoff: TaskHandoff }) {
         {!h.branchExists && <Notice>The task branch no longer exists in the repository.</Notice>}
         {h.uncommittedFiles !== null && h.uncommittedFiles > 0 && (
           <Notice tone="info">
-            {h.uncommittedFiles === 1 ? '1 file' : `${String(h.uncommittedFiles)} files`} in the
-            worktree {h.uncommittedFiles === 1 ? 'is' : 'are'} not committed, so pushing or merging
-            the branch leaves {h.uncommittedFiles === 1 ? 'it' : 'them'} out.
+            {h.uncommittedFiles === 1
+              ? '1 changed file is'
+              : `${String(h.uncommittedFiles)} changed files are`}{' '}
+            open in the {h.projectCheckout ? 'project folder' : 'worktree'}, not committed: the
+            harness never commits. Open {h.projectCheckout ? 'the project' : 'the worktree folder'}{' '}
+            in your IDE to review and commit them. Merging or pushing the branch leaves them out
+            until then.
           </Notice>
         )}
-        {h.commitsAhead === 0 && (
+        {h.commitsAhead === 0 && !(h.uncommittedFiles !== null && h.uncommittedFiles > 0) && (
           <Notice tone="info">
             The branch has no commits beyond the base: nothing to push or merge.
           </Notice>

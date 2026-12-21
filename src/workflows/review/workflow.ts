@@ -89,6 +89,7 @@ export function createReviewWorkflow(options: ReviewWorkflowOptions) {
       }
       return {
         round: 1,
+        tree: null,
         commit: changes.headCommit,
         baseCommit,
         files: changes.files.map((f) => ({

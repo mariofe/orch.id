@@ -33,9 +33,10 @@ git add .harness && git commit -m "Add harness project config"
 harness fix "The date picker shows yesterday for users east of UTC"
 ```
 
-Nothing is merged or pushed for you. Every code-changing task works in its own
-worktree and branch (`harness/<task>`); you inspect it with `harness diff` and merge
-it with Git yourself.
+Nothing is committed, merged or pushed for you. Every code-changing task works in
+its own worktree and branch (`harness/<task>`) and leaves its edits there as
+uncommitted changes; you inspect them with `harness diff` or your IDE and commit them
+yourself.
 
 ## Local web dashboard
 
@@ -67,7 +68,9 @@ choose it, and override the agent or model per role when creating a task.
 For Quick, Fix, or Feature work, select **Edit on a task branch in the project
 folder** to use your current checkout. Start with a clean checkout and keep
 the task branch checked out while the task runs. orch.id leaves that branch
-checked out when the task ends. The default uses a separate worktree.
+checked out when the task ends, with the changes uncommitted, so they show up as
+local changes in your IDE's Git view. The default uses a separate worktree; open its
+folder in your IDE to see the changes there.
 Press `N` for a new task or `/` to search the queue. Open a task to follow its
 execution path, inspect logs, diffs, validation and review, or act on an
 approval. **Decide later** pauses an approval checkpoint so you can resume it.
@@ -77,8 +80,9 @@ If setup failed before a checkpoint, Retry uses the original form settings while
 the failed task is still in the dashboard. A Git base of `HEAD` is resolved again.
 The branch your project checkout is on is shown next to the project name and on
 each task, highlighted when it is detached or a task branch.
-The **Git diff** tab shows the task's branch, worktree and commit count, with
-commands to copy for opening the worktree, reviewing, merging and pushing. You
+The **Git diff** tab shows the task's branch, worktree and open changes, with
+commands to copy for opening the worktree and seeing the changes (and merging and
+pushing once you have committed). You
 run them yourself: the dashboard never pulls, pushes or switches branches.
 Live browser-run log lines are held by the dashboard process. Saved outputs
 and attempt history come from the harness store, including runs started by
@@ -109,7 +113,7 @@ and project-level authorization before exposing the API.
 | `harness init`              | Proposes `.harness/config.json` and project memory; writes only what you approve                 | `.harness/` only |
 | `harness run "task"`        | Picks the workflow from the request (see [routing](docs/routing.md)), then runs it               | depends          |
 | `harness route "task"`      | Dry run: which category, workflow, providers, models and budget, and why                         | no               |
-| `harness quick "task"`      | One agent makes a small change and commits it on a task branch                                   | worktree         |
+| `harness quick "task"`      | One agent makes a small change on a task branch, left uncommitted                                | worktree         |
 | `harness fix "task"`        | Implement → validate → one correction if validation fails                                        | worktree         |
 | `harness feature "task"`    | Plan → implement → validate → independent review → one correction if needed → your approval      | worktree         |
 | `harness review [focus]`    | Independent, read-only review of existing changes                                                | no               |

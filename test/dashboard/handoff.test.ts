@@ -105,10 +105,15 @@ describe('hand-off commands', () => {
   });
 
   it('offers no merge or push for a branch without commits', () => {
-    expect(handoffCommands({ ...base, commitsAhead: 0 }).map((c) => c.label)).toEqual([
-      'Open the worktree',
-      'Review the commits',
-    ]);
+    expect(
+      handoffCommands({ ...base, commitsAhead: 0, uncommittedFiles: 0 }).map((c) => c.label),
+    ).toEqual(['Open the worktree']);
+  });
+
+  it('points at the open changes, which the harness never commits', () => {
+    const commands = handoffCommands({ ...base, commitsAhead: 0, uncommittedFiles: 2 });
+    expect(commands.map((c) => c.label)).toEqual(['Open the worktree', 'See the open changes']);
+    expect(commands[1]?.command).toBe(`git -C '/work/trees/it'\\''s here' status --short`);
   });
 
   it('notices a worktree that left the task branch', async () => {

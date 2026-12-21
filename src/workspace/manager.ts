@@ -8,7 +8,13 @@ import { z } from 'zod';
 
 import { HarnessError } from '../core/errors.js';
 import { FileLeases, StoreError } from '../persistence/record-store.js';
-import { collectChanges, trackedDiff, type ChangeSet, type ChangeSummary } from './changes.js';
+import {
+  collectChanges,
+  collectTreeChanges,
+  type ChangeSet,
+  type ChangeSummary,
+  type WorkingSnapshot,
+} from './changes.js';
 import type { GitClient } from './git.js';
 import type {
   WorkspaceCleanupPolicy,
@@ -340,10 +346,27 @@ export class WorkspaceManager implements WorkspaceLifecycle {
     return collectChanges(this.#git, workspace.path, workspace.baseCommit, commit);
   }
 
-  /** Unified diff of tracked changes since the base commit. */
+  /**
+   * Unified diff since the base commit, committed or not, new (untracked,
+   * non-ignored) files included. Leaves the index and files untouched.
+   */
   async diff(taskId: string): Promise<string> {
+    return (await this.snapshot(taskId)).diff;
+  }
+
+  /**
+   * The task's working state, uncommitted, as a tree and its changes against
+   * the base. Nothing is committed and the index is not touched, so the
+   * changes stay visible as local changes in the user's Git tools.
+   */
+  async snapshot(taskId: string): Promise<WorkingSnapshot> {
     const { workspace, commit } = await this.#diffSource(taskId);
-    return trackedDiff(this.#git, workspace.path, workspace.baseCommit, commit);
+    const tree = commit
+      ? await this.#git.output(['rev-parse', `${commit}^{tree}`], workspace.path)
+      : await this.#git.writeWorkingTree(workspace.path);
+    const headCommit = commit ?? (await this.#git.output(['rev-parse', 'HEAD'], workspace.path));
+    const changes = await collectTreeChanges(this.#git, workspace.path, workspace.baseCommit, tree);
+    return { ...changes, headCommit };
   }
 
   async #diffSource(taskId: string): Promise<{ workspace: WorkspaceRecord; commit?: string }> {

@@ -1,7 +1,7 @@
 # Feature-development workflow
 
 `createFeatureWorkflow` / `runFeatureWorkflow` (`src/workflows/feature/`) take
-requirements to a reviewed, validated commit on an isolated branch. Nothing is
+requirements to reviewed, validated, **uncommitted** changes on an isolated branch. Nothing is
 merged or pushed: a human approves the result and merges it.
 
 ## Stages
@@ -20,19 +20,19 @@ plan ─► implement ─► validate ─► snapshot ─► review ─► revie
                                                                      (still failing: the run fails)
 ```
 
-| Step                 | Kind       | Default provider | What it does                                                                                                 |
-| -------------------- | ---------- | ---------------- | ------------------------------------------------------------------------------------------------------------ |
-| `plan`               | agent, RO  | `claude-code`    | Analyses repository and requirements; returns an `ImplementationPlan` with acceptance criteria. Called once. |
-| `implement`          | agent, RW  | `codex`          | Changes the worktree following the plan. Called once.                                                        |
-| `validate`           | tool       | –                | Runs the authorized validation commands; pass/fail by exit code only.                                        |
-| `snapshot`           | tool       | –                | Commits the round on the task branch (no hooks, no signing) and collects the Git diff.                       |
-| `review`             | agent, RO  | `claude-code`    | Independent review in a **fresh session**, of the first round only; returns a `Review`. Called once.         |
-| `review-decision`    | tool       | –                | Deterministic: approve only without blocker/major findings and with every plan criterion `met`.              |
-| `decide`             | tool       | –                | Deterministic: finish, or correct once if validation failed or the review requested changes.                 |
-| `prepare-correction` | tool       | –                | Collects the validation failures and review findings for the corrector.                                      |
-| `correct`            | agent, RW  | `codex`          | Fixes the findings, once; continues the implementer's session if both roles use the same provider.           |
-| `final-check`        | validation | –                | Re-checks: latest validation passed, branch is exactly the last commit, nothing uncommitted.                 |
-| `final-approval`     | approval   | –                | A human approves (via your approval handler). Default: rejected.                                             |
+| Step                 | Kind       | Default provider | What it does                                                                                                              |
+| -------------------- | ---------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `plan`               | agent, RO  | `claude-code`    | Analyses repository and requirements; returns an `ImplementationPlan` with acceptance criteria. Called once.              |
+| `implement`          | agent, RW  | `codex`          | Changes the worktree following the plan. Called once.                                                                     |
+| `validate`           | tool       | –                | Runs the authorized validation commands; pass/fail by exit code only.                                                     |
+| `snapshot`           | tool       | –                | Records the uncommitted working state as a Git tree (temporary index; nothing committed or staged) and collects the diff. |
+| `review`             | agent, RO  | `claude-code`    | Independent review in a **fresh session**, of the first round only; returns a `Review`. Called once.                      |
+| `review-decision`    | tool       | –                | Deterministic: approve only without blocker/major findings and with every plan criterion `met`.                           |
+| `decide`             | tool       | –                | Deterministic: finish, or correct once if validation failed or the review requested changes.                              |
+| `prepare-correction` | tool       | –                | Collects the validation failures and review findings for the corrector.                                                   |
+| `correct`            | agent, RW  | `codex`          | Fixes the findings, once; continues the implementer's session if both roles use the same provider.                        |
+| `final-check`        | validation | –                | Re-checks: latest validation passed, the files are exactly the ones last checked, the branch did not move.                |
+| `final-approval`     | approval   | –                | A human approves (via your approval handler). Default: rejected.                                                          |
 
 `fix` is the same without the plan, review and approval. `quick` is a single
 implementation call (validation and one correction only when enabled).
@@ -61,7 +61,12 @@ implementation call (validation and one correction only when enabled).
     those items as `excluded-by-origin`.
 - **Fixed permissions.** Planner and reviewer are read-only; implementer and corrector can
   write, and only inside the worktree.
-- **Integrity.** The commit presented for approval is the one that was last
+- **Nothing is committed.** The agents' edits stay as open changes in the task's
+  folder (the worktree, or your project folder with project-checkout mode), where
+  your IDE shows them; you review and commit them yourself. The harness records
+  the working state as a Git tree through a temporary index, so your index and
+  staging are never touched.
+- **Integrity.** The files presented for approval are the ones that were last
   validated. When a correction followed the review, the approval request shows
   that the corrected code was validated but not reviewed again.
 
@@ -143,7 +148,7 @@ the same builder with steps left out. They keep every invariant that applies:
 | `quick`   | optional (`--validate`) | no     | default 0            | no             | 1 (2 with a correction) |
 
 `fix` and `quick` succeed only if `final-check` passes: the branch must be the
-snapshotted commit, with nothing uncommitted, and validation (when it ran) must
+snapshotted working state, and validation (when it ran) must
 have passed. `runDevelopmentWorkflow(deps, { kind, … })` runs any of the three, and
 `resumeFeatureWorkflow` resumes them.
 
@@ -175,7 +180,7 @@ Per run, `agents`, `models` and `maxCorrections` options override the config, an
 `validationSelection` picks commands from the authorized plan without re-authorizing.
 `workflowOptions` (or the `timeouts` setting) sets step timeouts (defaults: planner 15 min, implementer 45 min,
 reviewer 15 min, corrector 30 min, validation 60 min), the diff size given to the
-reviewer (60 000 characters) and the commit author.
+reviewer (60 000 characters).
 
 Prompt context follows the `context` config block (see the README). Pass `git` (and
 optionally a `knowledge` store) in the run dependencies so prompts include current
@@ -187,14 +192,14 @@ findings) exceeds the budget fails the step rather than being cut.
 
 ## Outcomes
 
-| Outcome                                            | Status / code                                 | Workspace               |
-| -------------------------------------------------- | --------------------------------------------- | ----------------------- |
-| Approved by you                                    | `succeeded`, `output: FeatureResult`          | kept (branch to merge)  |
-| Still failing after the one correction             | `failed`, `STEP_LIMIT_EXCEEDED` (`decide`)    | preserved for debugging |
-| An agent call failed (no retries)                  | `failed`, the agent's error code              | preserved               |
-| Changes moved after commit, or no changes produced | `failed`, `VALIDATION_FAILED` (`final-check`) | preserved               |
-| You rejected, or no approval handler               | `failed`, `APPROVAL_REJECTED`                 | preserved               |
-| Canceled                                           | `canceled`                                    | preserved               |
+| Outcome                                      | Status / code                                 | Workspace               |
+| -------------------------------------------- | --------------------------------------------- | ----------------------- |
+| Approved by you                              | `succeeded`, `output: FeatureResult`          | kept (branch to merge)  |
+| Still failing after the one correction       | `failed`, `STEP_LIMIT_EXCEEDED` (`decide`)    | preserved for debugging |
+| An agent call failed (no retries)            | `failed`, the agent's error code              | preserved               |
+| Files changed after the check, or no changes | `failed`, `VALIDATION_FAILED` (`final-check`) | preserved               |
+| You rejected, or no approval handler         | `failed`, `APPROVAL_REJECTED`                 | preserved               |
+| Canceled                                     | `canceled`                                    | preserved               |
 
 `result.state` keeps everything: the plan, each validation report (with log paths),
 each review, the attempts with agent sessions and token usage, and the transitions.
@@ -203,7 +208,7 @@ each review, the attempts with agent sessions and token usage, and the transitio
 
 - Default roles need both CLIs; the end-to-end tests use mock agents. Try one
   real run on a small repository before relying on it.
-- Per-round commits include every non-ignored file in the worktree, so build
-  output from validation that isn't in `.gitignore` gets committed.
+- The snapshot includes every non-ignored file in the worktree, so build output
+  from validation that isn't in `.gitignore` shows up in the diff and the review.
 - Validation runs repository code (tests). Authorization controls _which commands_
   run, not what that code does. Worktrees are not a sandbox.

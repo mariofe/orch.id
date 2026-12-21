@@ -23,10 +23,18 @@ export function handoffCommands(h: TaskHandoff): HandoffCommand[] {
       label: h.projectCheckout ? 'Open the project checkout' : 'Open the worktree',
       command: `cd ${shellWord(where)}`,
     });
-  commands.push({
-    label: 'Review the commits',
-    command: `${git} log --oneline ${h.baseCommit.slice(0, 12)}..${branch}`,
-  });
+  // The harness never commits: a task's work is open changes in its folder.
+  if (where !== null && (h.uncommittedFiles ?? 0) > 0)
+    commands.push({
+      label: 'See the open changes',
+      command: `git -C ${shellWord(where)} status --short`,
+      note: 'Review and commit them yourself, for example in your IDE.',
+    });
+  if ((h.commitsAhead ?? 0) > 0)
+    commands.push({
+      label: 'Review the commits',
+      command: `${git} log --oneline ${h.baseCommit.slice(0, 12)}..${branch}`,
+    });
   // Nothing to merge or push without commits beyond the base.
   if (h.commitsAhead === 0) return commands;
   if (

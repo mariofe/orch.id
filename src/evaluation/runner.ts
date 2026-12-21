@@ -394,7 +394,6 @@ export class BenchmarkRunner {
           maxCorrections,
           continueImplementationSession: strategy.session === 'resume',
           ...(options.timeouts && { timeouts: options.timeouts }),
-          commitAuthor: SNAPSHOT_AUTHOR,
           context: {
             builder: new ContextBuilder({ budget: { maxTokens: strategy.context.maxTokens } }),
             ...(strategy.context.repositoryState && { git: this.deps.git }),

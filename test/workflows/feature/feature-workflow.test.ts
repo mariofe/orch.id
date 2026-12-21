@@ -276,14 +276,18 @@ describe('feature-development workflow (end to end, mock agents, real git and va
       },
       changes: {
         round: 1,
-        summary: { filesChanged: 1, commitsAhead: 1 },
+        summary: { filesChanged: 1, commitsAhead: 0 },
         files: [{ path: 'src/greet.mjs', status: 'modified' }],
       },
       approval: { approved: true, approver: 'alice' },
     });
-    // The work is a commit on the task branch; the user's checkout is untouched.
-    expect(output.headCommit).toBe(await repo.sh(['rev-parse', 'harness/greet']));
-    expect(await repo.sh(['show', 'harness/greet:src/greet.mjs'])).toBe(GOOD.trimEnd());
+    // Nothing is committed: the work is an open change in the task worktree,
+    // the branch still points at the base, and the user's checkout is untouched.
+    expect(output.headCommit).toBe(base);
+    expect(await repo.sh(['rev-parse', 'harness/greet'])).toBe(base);
+    expect(await readFile(path.join(worktree, 'src', 'greet.mjs'), 'utf8')).toBe(GOOD);
+    expect(await git.output(['status', '--porcelain'], worktree)).toBe(' M src/greet.mjs');
+    expect(await git.output(['diff', '--cached', '--name-only'], worktree)).toBe('');
     expect(await repo.sh(['status', '--porcelain'])).toBe('');
     expect(await repo.sh(['rev-parse', 'main'])).toBe(base);
 
@@ -562,7 +566,7 @@ describe('feature-development workflow (end to end, mock agents, real git and va
     if (result.status === 'succeeded') {
       expect(result.output.corrections).toBe(1);
       expect(result.output.changes.round).toBe(2);
-      expect(result.output.changes.summary.commitsAhead).toBe(2);
+      expect(result.output.changes.summary.commitsAhead).toBe(0);
     }
   });
 
@@ -676,7 +680,7 @@ describe('feature-development workflow (end to end, mock agents, real git and va
       error: { code: 'VALIDATION_FAILED', stepId: 'final-check' },
     });
     expect(JSON.stringify(tampering.result)).toContain(
-      'Uncommitted changes appeared after the commit',
+      'The files changed after the last validation or review',
     );
     expect(tampering.approvals).toHaveLength(0);
 

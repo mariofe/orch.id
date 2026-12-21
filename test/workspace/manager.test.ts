@@ -271,7 +271,9 @@ describe('WorkspaceManager: changes', () => {
     const diff = await manager.diff('t');
     expect(diff).toContain('rename from README.md');
     expect(diff).toContain('+export const c = 4;');
-    expect(diff).not.toContain('src/new.ts'); // untracked files are listed, not diffed
+    // New (untracked) files are in the diff too, and the index is left alone.
+    expect(diff).toContain('src/new.ts');
+    expect(await repo.sh(['diff', '--cached', '--name-only'])).toBe('');
   });
 
   it('reports no changes for a fresh workspace', async () => {
