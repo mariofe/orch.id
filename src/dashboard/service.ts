@@ -8,6 +8,7 @@ import { z } from 'zod';
 import type { MemoryUpdate } from '../memory/updates.js';
 import type { MemoryPreview } from '../memory/store.js';
 
+import { GLOBAL_CONFIG_FILE, loadConfigWithSources, type HarnessConfig } from '../config/config.js';
 import { ROLES_OF, WORKFLOW_KINDS, WorkflowSettingsSchema } from '../config/settings.js';
 import type { Container } from '../container.js';
 import { ContextSanitizer } from '../context/sanitize.js';
@@ -50,6 +51,7 @@ import type {
   LogLine,
   MemoryRequest,
   Metrics,
+  ModelSettings,
   Overview,
   Project,
   ProjectCheckout,
@@ -104,12 +106,19 @@ export class DashboardService {
   readonly #userHome: string;
   readonly #pricing: PricingTable;
   readonly #searchLimits: Partial<SearchLimits>;
+  readonly #configPath: string | undefined;
 
   constructor(
     private readonly container: Container,
-    options: { userHome?: string; searchLimits?: Partial<SearchLimits> } = {},
+    options: {
+      userHome?: string;
+      searchLimits?: Partial<SearchLimits>;
+      /** `--config` given to the dashboard, layered over the global file. */
+      configPath?: string;
+    } = {},
   ) {
     this.#userHome = path.resolve(options.userHome ?? os.homedir());
+    this.#configPath = options.configPath;
     this.#searchLimits = options.searchLimits ?? {};
     this.#pricing = new PricingTable(container.config.pricing);
     this.#projects = new FileRecordStore(path.join(container.home, 'dashboard', 'projects'), {
@@ -252,6 +261,77 @@ export class DashboardService {
     if (!agent.readUsageLimits)
       throw new DashboardError(409, 'This provider does not expose usage limits');
     return agent.readUsageLimits(AbortSignal.timeout(13_000));
+  }
+
+  /**
+   * The models agents use, from the config file as it is now (so an edit
+   * shows without a restart), with warnings when none are set.
+   */
+  async modelSettings(): Promise<ModelSettings> {
+    const file = path.join(this.container.home, GLOBAL_CONFIG_FILE);
+    const exists = await stat(file).then(
+      (s) => s.isFile(),
+      () => false,
+    );
+    let config: HarnessConfig | undefined;
+    let error: string | null = null;
+    try {
+      config = (
+        await loadConfigWithSources({
+          home: this.container.home,
+          ...(this.#configPath !== undefined && { configPath: this.#configPath }),
+        })
+      ).config;
+    } catch (cause) {
+      error = this.safeText(cause instanceof Error ? cause.message : String(cause));
+    }
+    const running = this.container.config;
+    const current = config ?? running;
+    const ids = Object.keys(current.providers) as (keyof HarnessConfig['providers'])[];
+    const providers = ids
+      .filter((id) => this.container.agents.has(id))
+      .map((id) => ({
+        id,
+        name: this.container.agents.get(id).displayName,
+        model: current.providers[id].model ?? null,
+      }));
+    const roleModels = (c: HarnessConfig) =>
+      (['defaults', ...WORKFLOW_KINDS] as const).flatMap((scope) =>
+        Object.entries(c.workflows[scope]?.models ?? {}).map(([role, model]) => ({
+          scope,
+          role,
+          model,
+        })),
+      );
+    const models = (c: HarnessConfig) =>
+      JSON.stringify([ids.map((id) => c.providers[id].model ?? null), roleModels(c)]);
+    const shown = this.#displayPath(file);
+    const warnings: string[] = [];
+    if (!exists && this.#configPath === undefined) {
+      warnings.push(
+        `No config file at ${shown}: every agent runs on its CLI's default model, often the most capable and most expensive one.`,
+      );
+    }
+    for (const p of providers) {
+      if (p.model === null && exists)
+        warnings.push(`${p.name} has no model set: it runs on its CLI's default model.`);
+    }
+    return {
+      configFile: shown,
+      exists,
+      error,
+      restartNeeded: config !== undefined && models(config) !== models(running),
+      providers,
+      roleModels: roleModels(current),
+      warnings,
+    };
+  }
+
+  #displayPath(file: string): string {
+    const relative = path.relative(this.#userHome, file);
+    return relative && !relative.startsWith('..') && !path.isAbsolute(relative)
+      ? path.join('~', relative)
+      : file;
   }
 
   #providers(): Overview['providers'] {

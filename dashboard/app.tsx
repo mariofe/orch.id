@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { CheckoutBranch } from './checkout.js';
-import type { Overview, Project, TaskRow, WorkflowKind } from '../src/dashboard/types.js';
+import type {
+  ModelSettings,
+  Overview,
+  Project,
+  TaskRow,
+  WorkflowKind,
+} from '../src/dashboard/types.js';
 import { BenchmarksPage, UsagePage } from './insights.js';
+import { ModelPills, ModelWarning } from './models.js';
 import { AddProject, MemoryPage, ProjectsPage } from './project-pages.js';
 import { DetailPage } from './task-detail.js';
 import { ThemeControl } from './theme.js';
@@ -52,6 +59,7 @@ export function App() {
     revision,
   );
   const data = overview?.data;
+  const models = useResource<ModelSettings>('/models', revision)?.data;
   const projects = data?.projects ?? [];
   const selectedProject = projects.find(({ id }) => id === scope);
   const currentProject = selectedProject ?? projects[0];
@@ -257,6 +265,7 @@ export function App() {
             )}
           </div>
           <div className="topbar-tools">
+            <ModelPills settings={models} />
             <ThemeControl />
             <div
               className="connection"
@@ -275,6 +284,7 @@ export function App() {
           {overview?.error && overview.error !== 'Project not found' && (
             <Notice>{overview.error}</Notice>
           )}
+          <ModelWarning settings={models} />
           {route.page === 'tasks' &&
             (route.taskId ? (
               <DetailPage
@@ -344,6 +354,7 @@ export function App() {
       {create && data && (
         <NewTask
           overview={data}
+          modelSettings={models}
           preset={create.workflow}
           projectId={scope}
           onClose={() => {

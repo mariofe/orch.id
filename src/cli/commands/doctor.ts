@@ -1,4 +1,8 @@
+import path from 'node:path';
+
 import type { Command } from 'commander';
+
+import { GLOBAL_CONFIG_FILE } from '../../config/config.js';
 
 import { ROLES_OF, resolveWorkflowSettings, WORKFLOW_KINDS } from '../../config/settings.js';
 import type { ProviderHealth } from '../../core/agent/provider.js';
@@ -82,15 +86,30 @@ export function registerDoctorCommand(program: Command, ctx: CommandContext): vo
         }
 
         const cooldowns = await container.cooldowns.list();
+        const configFile = path.join(container.home, GLOBAL_CONFIG_FILE);
+        const configured: Partial<Record<string, { model?: string | undefined }>> =
+          container.config.providers;
+        const models = providers
+          .filter((p) => !p.id.startsWith('fallback-'))
+          .map((p) => ({ providerId: p.id, model: configured[p.id]?.model ?? null }));
         if (options.json) {
           printJson(ctx.io, {
             providers: results,
+            models,
             cooldowns,
             ...(project && { project: { ...project, roles, settingsProblems } }),
             config: { home: container.home },
           });
         } else {
           for (const health of results) ctx.io.out(formatHealth(health));
+          ctx.io.out(
+            `Models  ${models.map((m) => `${m.providerId} ${m.model ?? '(CLI default)'}`).join(' · ')}   [${configFile}]\n`,
+          );
+          for (const m of models.filter((x) => x.model === null)) {
+            ctx.io.out(
+              `     ! ${m.providerId} has no model set and runs on its CLI's default, often the most expensive one: set providers.${m.providerId}.model\n`,
+            );
+          }
           for (const c of cooldowns) {
             ctx.io.out(
               `     ${c.providerId}${c.model === undefined ? '' : ` (${c.model})`} is rate-limited or out of credits: routing skips it until ${c.until}\n`,

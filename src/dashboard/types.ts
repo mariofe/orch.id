@@ -116,6 +116,23 @@ export interface Overview {
   }[];
 }
 
+/** The models agents run with, read from the user's config file on each request. */
+export interface ModelSettings {
+  /** The global config file, `~`-relative when under the home folder. */
+  configFile: string;
+  exists: boolean;
+  /** Why the file could not be used (invalid JSON or settings), redacted. */
+  error: string | null;
+  /** The file sets other models than the running dashboard uses. */
+  restartNeeded: boolean;
+  /** Each provider's default model; null = the CLI's own default. */
+  providers: { id: string; name: string; model: string | null }[];
+  /** Models set for a role (`workflows.defaults` or one workflow). */
+  roleModels: { scope: string; role: string; model: string }[];
+  /** Problems worth a warning: no file, or a provider without a model. */
+  warnings: string[];
+}
+
 export interface MemoryRequest {
   summary: string;
   operations: MemoryOperationInput[];

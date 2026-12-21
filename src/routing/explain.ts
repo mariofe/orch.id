@@ -108,7 +108,7 @@ export function explainRoute(decision: RoutingDecision): string {
     const chosen =
       r.selected === null
         ? 'NONE AVAILABLE'
-        : `${r.selected}${r.model === null ? '' : ` (${r.model})`}`;
+        : `${r.selected} (${r.model ?? (r.defaultModel === null ? 'CLI default model' : `${r.defaultModel}, configured default`)})`;
     const timeout = decision.settings.timeouts[r.role];
     const modelFrom = decision.settings.origins[`models.${r.role}`];
     const model =

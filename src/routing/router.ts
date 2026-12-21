@@ -84,6 +84,11 @@ export interface RoleRoute {
   readonly fallbacksDisabled: string | null;
   readonly selected: string | null;
   readonly model: string | null;
+  /**
+   * The model the selected provider runs with when `model` is null: its
+   * `providers.<id>.model` setting, or null for the CLI's own default.
+   */
+  readonly defaultModel: string | null;
   readonly modelNote: string | null;
   /** Providers the role may switch between at run time (first = selected). */
   readonly chain: readonly FallbackCandidate[];
@@ -460,10 +465,17 @@ export class TaskRouter {
       fallbacksDisabled,
       selected: selected?.providerId ?? null,
       model: selected?.model ?? null,
+      defaultModel: selected ? this.#providerModel(selected.providerId) : null,
       modelNote,
       chain,
       agentId,
     };
+  }
+
+  #providerModel(providerId: string): string | null {
+    const providers: Partial<Record<string, { model?: string | undefined }>> =
+      this.deps.config.providers;
+    return providers[providerId]?.model ?? null;
   }
 
   #budget(

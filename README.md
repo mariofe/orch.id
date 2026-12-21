@@ -20,6 +20,43 @@ software-development workflows across repositories.
 - `claude` and/or `codex` installed and signed in (`claude auth login`, `codex login`).
   No separate API keys are needed. See [docs/providers.md](./docs/providers.md).
 
+## Choose your models first
+
+> [!IMPORTANT]
+> **Without a config file, every agent runs on its CLI's default model**, which is
+> often the most capable and most expensive one, and can use up your plan's tokens
+> quickly. Set a model per provider before your first task.
+
+Create `~/.codexclaude-harness/config.json` (or `$HARNESS_HOME/config.json`):
+
+```json
+{
+  "providers": {
+    "claude-code": { "model": "sonnet" },
+    "codex": { "model": "gpt-6.2-sol" }
+  }
+}
+```
+
+- Use any model name the provider's CLI accepts (Claude Code: `sonnet`, `haiku`,
+  `opus` or a full id; Codex: the names `codex` lists for your account).
+- The file lives in your home folder, never in a repository: the harness doesn't
+  read its own configuration from the code it works on.
+- Codex's reasoning effort is set in Codex itself: `model_reasoning_effort =
+"medium"` in `~/.codex/config.toml` uses fewer tokens than `"high"`.
+
+Check it, without spending tokens:
+
+- `harness doctor` prints a `Models` line, and a warning for each provider without one.
+- `harness route "some task"` shows the model each role will use.
+- The dashboard shows each agent's model in its top bar, and a warning banner while
+  none is configured.
+
+To spend more only where it matters, set models per role (`workflows.<kind>.models`,
+e.g. `"feature": { "models": { "reviewer": "opus" } }`), per project
+(`.harness/config.json`), or per run (`--model reviewer=opus`). See
+[Configuration](#configuration).
+
 ## Getting started
 
 ```sh

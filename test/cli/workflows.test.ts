@@ -34,7 +34,7 @@ describe('harness quick', () => {
     expect(result.code).toBe(0);
     expect(result.out).toMatch(/✓ quick succeeded: task greet-people-by-name-/);
     expect(result.out).toMatch(/Validation {3}not run/);
-    expect(result.err).toMatch(/implementer codex, 45m/);
+    expect(result.err).toMatch(/implementer codex \(CLI default model\), 45m/);
     expect(a.roles()).toEqual(['implementer:codex']);
     expect(a.calls[0]?.request.mode).toBe('write');
     // The user's checkout is untouched.
@@ -74,7 +74,7 @@ describe('harness quick', () => {
     const first = await cli(home, repo.root, viaProject.providers).run(['quick', 'Task one']);
     expect(first.code).toBe(0);
     expect(viaProject.roles()).toEqual(['implementer:claude-code']);
-    expect(first.err).toMatch(/implementer claude-code, 2m {2}\[project\]/);
+    expect(first.err).toMatch(/implementer claude-code \(CLI default model\), 2m {2}\[project\]/);
 
     const viaFlag = agents({});
     const second = await cli(home, repo.root, viaFlag.providers).run([

@@ -233,6 +233,8 @@ async function api(
   const method = request.method;
   if (resource === 'overview' && id === undefined && method === 'GET')
     return ok(await service.overview(url.searchParams.get('project') ?? undefined));
+  if (resource === 'models' && id === undefined && method === 'GET')
+    return ok(await service.modelSettings());
   if (resource === 'providers') {
     if (id === undefined && method === 'GET') return ok(await service.providerHealth());
     if (id && action === 'status' && method === 'GET') return ok(await service.providerStatus(id));

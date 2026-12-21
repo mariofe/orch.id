@@ -65,7 +65,16 @@ describe('TaskRouter: category and workflow', () => {
     const text = explainRoute(decision);
     expect(text).toMatch(/Category {3}bug-fix {2}\(rules: highest rule score/);
     expect(text).toMatch(/bug-fix +4 +bug-keywords: crashes, exception/);
-    expect(text).toMatch(/implementer {2}codex, 45m {3}preferred codex \[default\]/);
+    expect(text).toMatch(
+      /implementer {2}codex \(CLI default model\), 45m {3}preferred codex \[default\]/,
+    );
+    // A provider's configured model is shown as the one the role runs with.
+    const configured = setup({ providers: { codex: { model: 'gpt-6.2-sol' } } });
+    const withModel = await configured.route({ text: 'The export crashes with an exception' });
+    expect(withModel.roles[0]?.defaultModel).toBe('gpt-6.2-sol');
+    expect(explainRoute(withModel)).toMatch(
+      /implementer {2}codex \(gpt-6\.2-sol, configured default\)/,
+    );
   });
 
   it.each([

@@ -1,6 +1,8 @@
 import { useState, type SubmitEvent, type RefObject } from 'react';
 
+import { ModelSummary } from './models.js';
 import type {
+  ModelSettings,
   Overview,
   Project,
   TaskRequest,
@@ -317,14 +319,22 @@ export function TasksPage({
   );
 }
 
+function configuredModel(models: ModelSettings | undefined, providerId: string | undefined) {
+  const provider = models?.providers.find((p) => p.id === providerId);
+  if (!provider) return 'Use configured model';
+  return `Configured: ${provider.model ?? 'CLI default'}`;
+}
+
 export function NewTask({
   overview,
+  modelSettings,
   preset,
   projectId,
   onClose,
   onCreated,
 }: {
   overview: Overview;
+  modelSettings: ModelSettings | undefined;
   preset: WorkflowKind | undefined;
   projectId: string;
   onClose: () => void;
@@ -430,6 +440,7 @@ export function NewTask({
             <Icon name="settings" size={16} /> Agent, model, and base settings
           </summary>
           <div className="advanced-body">
+            <ModelSummary settings={modelSettings} />
             <label>
               Git base
               <input name="base" placeholder="HEAD" maxLength={240} />
@@ -461,7 +472,7 @@ export function NewTask({
                       const value = event.target.value;
                       setModels((current) => ({ ...current, [role]: value }));
                     }}
-                    placeholder="Use configured model"
+                    placeholder={configuredModel(modelSettings, agents[role])}
                     maxLength={100}
                   />
                 </label>

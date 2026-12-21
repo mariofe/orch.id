@@ -139,6 +139,15 @@ export async function routeTask(
   return { root, decision };
 }
 
+/** The model a role runs with, including the provider's configured default. */
+function modelLabel(r: RoutingDecision['roles'][number]): string {
+  if (r.selected === null) return '';
+  if (r.model !== null) return ` (${r.model})`;
+  return r.defaultModel === null
+    ? ' (CLI default model)'
+    : ` (${r.defaultModel}, configured default)`;
+}
+
 /** Compact route summary printed (on stderr) before a task runs. */
 export function describeRoute(decision: RoutingDecision): string[] {
   const lines = [
@@ -157,7 +166,7 @@ export function describeRoute(decision: RoutingDecision): string[] {
     const instead =
       r.selected !== null && r.selected !== r.preferred ? `  (instead of ${r.preferred})` : '';
     lines.push(
-      `${r.role.padEnd(12)}${r.selected ?? 'none available'}${r.model === null ? '' : ` (${r.model})`}${timeout === undefined ? '' : `, ${formatDuration(timeout)}`}${origin === 'default' ? '' : `  [${origin}]`}${instead}${fallback}`,
+      `${r.role.padEnd(12)}${r.selected ?? 'none available'}${modelLabel(r)}${timeout === undefined ? '' : `, ${formatDuration(timeout)}`}${origin === 'default' ? '' : `  [${origin}]`}${instead}${fallback}`,
     );
   }
   if (Object.keys(decision.budget.effective).length > 0) {

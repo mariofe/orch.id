@@ -32,14 +32,14 @@ function cliResponder(codexLoggedIn: boolean) {
   };
 }
 
-function setup(codexLoggedIn: boolean) {
+function setup(codexLoggedIn: boolean, config: Parameters<typeof parseConfig>[0] = {}) {
   const out: string[] = [];
   const runner = new FakeProcessRunner(cliResponder(codexLoggedIn));
   const program = createProgram({
     version: '0.0.0-test',
     io: { out: (t) => out.push(t), err: () => undefined },
     createContainer: () =>
-      Promise.resolve(createContainer(parseConfig({}), { processRunner: runner })),
+      Promise.resolve(createContainer(parseConfig(config), { processRunner: runner })),
   }).exitOverride();
   return { program, out, runner };
 }
@@ -52,6 +52,17 @@ describe('harness doctor', () => {
     expect(text).toMatch(/OK {3}claude-code +v2\.1\.348 +auth: claude\.ai/);
     expect(text).toMatch(/OK {3}codex +v0\.177\.4 +auth: chatgpt/);
     expect(text).not.toContain('example.com');
+  });
+
+  it('shows each provider’s model and warns about a missing one', async () => {
+    const { program, out } = setup(true, { providers: { 'claude-code': { model: 'sonnet' } } });
+    await program.parseAsync(['doctor', '--no-project'], { from: 'user' });
+    const text = out.join('');
+    expect(text).toMatch(
+      /Models {2}claude-code sonnet · codex \(CLI default\) {3}\[.*config\.json\]/,
+    );
+    expect(text).toMatch(/! codex has no model set .*set providers\.codex\.model/);
+    expect(text).not.toMatch(/! claude-code has no model/);
   });
 
   it('fails and lists problems when a provider is unavailable', async () => {

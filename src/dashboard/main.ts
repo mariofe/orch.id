@@ -30,7 +30,9 @@ async function main(): Promise<void> {
   const container = createContainer(
     await loadConfig(values.config ? { configPath: values.config } : {}),
   );
-  const service = new DashboardService(container);
+  const service = new DashboardService(container, {
+    ...(values.config !== undefined && { configPath: values.config }),
+  });
   if (values.project) await service.addProject(path.resolve(values.project));
   const dashboard = createDashboardServer(
     service,
