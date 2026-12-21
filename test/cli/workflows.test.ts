@@ -196,7 +196,11 @@ describe('harness feature, status, resume and cancel', () => {
     const taskId = taskIdFrom(paused.err);
     expect(paused.err).toMatch(/⏸ feature is waiting for your approval/);
     expect(paused.err).toContain(`harness resume ${taskId} --approve`);
-    expect(first.roles()).toEqual(['implementer:codex', 'reviewer:claude-code']);
+    expect(first.roles()).toEqual([
+      'planner:claude-code',
+      'implementer:codex',
+      'reviewer:claude-code',
+    ]);
 
     const status = await cli(home, repo.root, first.providers).run(['status']);
     expect(status.out).toMatch(
@@ -204,7 +208,7 @@ describe('harness feature, status, resume and cancel', () => {
     );
     const detail = await cli(home, repo.root, first.providers).run(['status', taskId]);
     expect(detail.out).toMatch(
-      /Completed {2}implement, validate, snapshot, review, review-decision, decide, final-check/,
+      /Completed {2}plan, implement, validate, snapshot, review, review-decision, decide, final-check/,
     );
 
     // Another "process" resumes it; nothing that completed runs again.
@@ -233,7 +237,12 @@ describe('harness feature, status, resume and cancel', () => {
     expect(result.err).toMatch(/\? Approve\?/);
     expect(result.err).toMatch(/APPROVAL_REJECTED/);
     // One call per agent step: the corrected round is not reviewed again.
-    expect(a.roles()).toEqual(['implementer:codex', 'reviewer:claude-code', 'corrector:codex']);
+    expect(a.roles()).toEqual([
+      'planner:claude-code',
+      'implementer:codex',
+      'reviewer:claude-code',
+      'corrector:codex',
+    ]);
   });
 
   it('cancels a paused task and keeps its worktree', async () => {
@@ -441,6 +450,7 @@ describe('harness init and doctor', () => {
     expect(report.project.repository).toBe(repo.root);
     expect(report.project.validation.trusted).toBe(false);
     expect(report.project.roles['feature']).toEqual({
+      planner: 'claude-code',
       implementer: 'codex',
       reviewer: 'codex',
       corrector: 'codex',

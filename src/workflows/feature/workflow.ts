@@ -55,9 +55,9 @@ export const DEFAULT_FEATURE_AGENTS: Readonly<Record<FeatureRole, string>> = Obj
 });
 
 /**
- * One correction round at most: implement → (review) → correct once. Every
- * agent step runs at most once per task, so a task costs at most three agent
- * calls (implement, review, correct).
+ * One correction round at most: plan → implement → review → correct once.
+ * Every agent step runs at most once per task, so a feature costs at most four
+ * agent calls (plan, implement, review, correct).
  */
 export const DEFAULT_MAX_CORRECTIONS = 1;
 export const MAX_CORRECTIONS_LIMIT = 1;
@@ -135,8 +135,9 @@ export interface DevelopmentVariant {
 
 export const FEATURE_VARIANT: DevelopmentVariant = {
   id: 'feature-development',
-  description: 'Implement, validate, review and (if needed) correct once, in an isolated workspace',
-  plan: false,
+  description:
+    'Plan, implement, validate, review and (if needed) correct once, in an isolated workspace',
+  plan: true,
   review: true,
   validation: true,
   approval: true,
@@ -185,8 +186,8 @@ export const DevelopmentResultSchema = z.object({
 export type DevelopmentResult = z.output<typeof DevelopmentResultSchema>;
 
 /**
- * Implement → validate → review → (if needed) one correction → validate,
- * then human approval.
+ * Plan → implement → validate → review → (if needed) one correction →
+ * validate, then human approval.
  *
  * Every agent step runs at most once: no retries, no re-review. The review
  * sees the validation results, and the single correction gets both the

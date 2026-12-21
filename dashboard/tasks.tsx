@@ -26,7 +26,7 @@ export const workflows = {
   fix: { name: 'Fix a bug', description: 'Implement, validate, and correct.', icon: 'fix' },
   feature: {
     name: 'Build a feature',
-    description: 'Implement, review, correct once if needed, and approve.',
+    description: 'Plan, implement, review, correct once if needed, and approve.',
     icon: 'workflow',
   },
   review: {

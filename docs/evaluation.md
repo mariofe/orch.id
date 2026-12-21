@@ -88,7 +88,7 @@ changed command needs trust again.
 | `single-agent-validated` | implement → validate → correct                                     | the configured implementer, for both roles       |
 | `planner-implementer`    | plan → implement → validate → correct                              | configured per role                              |
 | `implementer-reviewer`   | implement → validate → independent review → correct                | configured per role; reviews the task's criteria |
-| `full-workflow`          | implement → validate → review → one correction → approval          | configured per role                              |
+| `full-workflow`          | plan → implement → validate → review → one correction → approval   | configured per role                              |
 | `single-agent-fresh`     | as `single-agent-validated`, corrections in fresh sessions         | ″                                                |
 | `context-minimal`        | as `single-agent-validated`, 6k-token prompts, no repository state | ″                                                |
 | `context-extended`       | as `single-agent-validated`, 64k-token prompts                     | ″                                                |

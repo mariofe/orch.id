@@ -14,27 +14,29 @@ describe('ImplementationPlanSchema', () => {
 
   it.each([
     ['no acceptance criteria', { acceptanceCriteria: [] }],
-    [
-      'badly named criteria',
-      { acceptanceCriteria: [{ ...PLAN.acceptanceCriteria[0]!, id: 'one' }] },
-    ],
-    [
-      'duplicate criteria',
-      { acceptanceCriteria: [PLAN.acceptanceCriteria[0]!, PLAN.acceptanceCriteria[0]!] },
-    ],
-    [
-      'absolute affected paths',
-      { affectedAreas: [{ path: '/etc/passwd', change: 'modify', reason: '' }] },
-    ],
-    [
-      'escaping affected paths',
-      { affectedAreas: [{ path: '../x', change: 'modify', reason: '' }] },
-    ],
     ['blank summary', { summary: '   ' }],
     ['huge steps', { steps: ['x'.repeat(2000)] }],
     ['missing fields', { risks: undefined }],
   ])('rejects %s', (_name, patch) => {
     expect(ImplementationPlanSchema.safeParse({ ...PLAN, ...patch }).success).toBe(false);
+  });
+
+  it('normalizes what it can instead of failing the one planner call', () => {
+    const [first] = PLAN.acceptanceCriteria;
+    const plan = ImplementationPlanSchema.parse({
+      ...PLAN,
+      acceptanceCriteria: [
+        { ...first, id: 'one' },
+        { ...first, id: 'one' },
+      ],
+      affectedAreas: [
+        { path: '/etc/passwd', change: 'modify', reason: '' },
+        { path: '../x', change: 'modify', reason: '' },
+        { path: 'src/a.ts', change: 'modify', reason: '' },
+      ],
+    });
+    expect(plan.acceptanceCriteria.map((c) => c.id)).toEqual(['AC-1', 'AC-2']);
+    expect(plan.affectedAreas.map((a) => a.path)).toEqual(['src/a.ts']);
   });
 });
 

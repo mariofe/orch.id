@@ -47,6 +47,7 @@ describe('resolveWorkflowSettings', () => {
       },
     ]);
     expect(settings.agents).toEqual({
+      planner: 'claude-code',
       implementer: 'claude-code',
       reviewer: 'codex',
       corrector: 'codex',

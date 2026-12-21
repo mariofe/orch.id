@@ -62,9 +62,9 @@ describe('BenchmarkRunner', () => {
     const bench = await makeBenchmark(createRepo);
     const agents = benchmarkAgents({ implement: { codex: CALC.partial } });
     await runBenchmark(bench, agents, {
-      strategies: ['planner-implementer', 'full-workflow', 'single-agent-validated'],
+      strategies: ['full-workflow', 'single-agent-validated'],
     });
-    expect(agents.calls.length).toBeGreaterThan(3);
+    expect(agents.calls.length).toBeGreaterThanOrEqual(3);
     for (const call of agents.calls) {
       expect(call.files).not.toContain(path.join('test', 'hidden-sub.mjs'));
       expect(call.files).not.toContain(path.join('test', 'hidden-add.mjs'));

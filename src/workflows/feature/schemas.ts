@@ -57,35 +57,19 @@ export const ImplementationPlanSchema = z
     risks: z.array(RiskSchema).max(20),
     steps: z.array(text(1000)).min(1).max(30),
   })
-  .superRefine((plan, ctx) => {
-    const ids = new Set<string>();
-    plan.acceptanceCriteria.forEach((criterion, i) => {
-      if (!ACCEPTANCE_CRITERION_ID.test(criterion.id)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['acceptanceCriteria', i, 'id'],
-          message: 'must look like AC-1',
-        });
-      }
-      if (ids.has(criterion.id)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['acceptanceCriteria', i, 'id'],
-          message: `duplicate id ${criterion.id}`,
-        });
-      }
-      ids.add(criterion.id);
-    });
-    plan.affectedAreas.forEach((area, i) => {
-      if (path.isAbsolute(area.path) || area.path.split(/[\\/]/).includes('..')) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['affectedAreas', i, 'path'],
-          message: 'must be repository-relative',
-        });
-      }
-    });
-  });
+  // The planner is asked once, so small mistakes are normalized instead of
+  // rejected: criteria are numbered AC-1… in order, and affected areas that are
+  // not repository-relative are dropped (they are only hints for the implementer).
+  .transform((plan) => ({
+    ...plan,
+    acceptanceCriteria: plan.acceptanceCriteria.map((c, i) => ({
+      ...c,
+      id: `AC-${String(i + 1)}`,
+    })),
+    affectedAreas: plan.affectedAreas.filter(
+      (area) => !path.isAbsolute(area.path) && !area.path.split(/[\\/]/).includes('..'),
+    ),
+  }));
 export type ImplementationPlan = z.output<typeof ImplementationPlanSchema>;
 
 export const FINDING_SEVERITIES = ['blocker', 'major', 'minor', 'nit'] as const;

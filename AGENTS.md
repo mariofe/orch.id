@@ -527,12 +527,13 @@ This is a concrete workflow built only from the engine, the providers, workspace
 validation. User documentation is in `docs/feature-workflow.md`. Keep these
 invariants:
 
-- **One call per agent step.** `feature` is implement → validate → review →
-  (one correction if needed) → validate; `fix` drops the review, `quick` is one
-  implementation. Agent steps have no retry policy and `maxVisits: 1`, the review
+- **One call per agent step.** `feature` is plan → implement → validate → review →
+  (one correction if needed) → validate; `fix` drops the plan and review, `quick` is
+  one implementation. Agent steps have no retry policy and `maxVisits: 1`, the review
   runs only on the first round, and `maxCorrections` is 0 or 1 (default 1). Don't add
   retries, re-reviews or correction loops: each agent call spends the user's tokens.
-  Benchmark strategies may add a planner (`variant.plan`); the product workflows don't.
+  Because the planner is asked once, `ImplementationPlanSchema` normalizes instead of
+  rejecting: criteria are renumbered `AC-1…`, non-relative affected paths dropped.
 - **Success needs passing validation.** `decide` fails the run
   (`STEP_LIMIT_EXCEEDED`) when validation still fails after the correction or
   corrections are off. `final-check` re-verifies validation, "the branch is exactly
@@ -540,7 +541,7 @@ invariants:
   failed report or approval.
 - **The reviewer is independent.**
   - It never gets `sessionFrom` and always runs read-only.
-  - Its prompt takes only requirements, given criteria, `ChangeSnapshot` (from Git)
+  - Its prompt takes only requirements, the plan's (or given) criteria, `ChangeSnapshot` (from Git)
     and the validation report (which may be failing). Never pass `implement`/`correct`
     outputs to it. A test checks for a self-assessment marker.
 - **Reviews are interpreted, not re-asked.** `ReviewSchema` has no contradiction
@@ -555,8 +556,8 @@ invariants:
   `pattern`/`minLength`/`maxLength`. Put string limits in refinements. A test checks
   the generated JSON Schema.
 - **Given criteria win.** `FeatureInput.acceptanceCriteria` (e.g. from a benchmark), when
-  present, is what reviewers assess and what agents see as criteria. Without them the
-  reviewer judges against the requirements alone.
+  present, is what reviewers assess and what agents see as criteria; the planner's are
+  then omitted. Without either, the reviewer judges against the requirements alone.
 - **Prompts come from the ContextBuilder** (`feature/context.ts`). Offer every item
   with an honest `origin`; the role profile decides what each role sees. Never
   special-case the reviewer by leaving items out of the pool.

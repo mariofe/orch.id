@@ -111,7 +111,7 @@ and project-level authorization before exposing the API.
 | `harness route "task"`      | Dry run: which category, workflow, providers, models and budget, and why                         | no               |
 | `harness quick "task"`      | One agent makes a small change and commits it on a task branch                                   | worktree         |
 | `harness fix "task"`        | Implement → validate → one correction if validation fails                                        | worktree         |
-| `harness feature "task"`    | Implement → validate → independent review → one correction if needed → your approval             | worktree         |
+| `harness feature "task"`    | Plan → implement → validate → independent review → one correction if needed → your approval      | worktree         |
 | `harness review [focus]`    | Independent, read-only review of existing changes                                                | no               |
 | `harness architect "task"`  | Proposal and independent critique, as Markdown                                                   | no               |
 | `harness status [task]`     | Active and completed tasks, or one task in detail                                                | no               |
@@ -139,7 +139,7 @@ harness fix "Login fails when the email has uppercase letters" \
 
 # Full feature. Mix providers per role and pick models.
 harness feature "Add CSV export to the report page" \
-  --agent implementer=codex --agent reviewer=claude-code \
+  --agent planner=claude-code --agent implementer=codex --agent reviewer=claude-code \
   --model reviewer=opus --fail-fast
 
 # Review your uncommitted changes, everything since main, or a task's branch.
@@ -196,9 +196,9 @@ rejected approval, an exhausted budget, no available provider, or
 
 Settings come from these layers. Later layers win, field by field:
 
-1. **Built-in defaults.** Reviewer and architect use `claude-code`;
+1. **Built-in defaults.** Planner, reviewer and architect use `claude-code`;
    implementer, corrector and critic use `codex`. Each agent is called at most
-   once per task: `feature` is implement → review → one correction if needed,
+   once per task: `feature` is plan → implement → review → one correction if needed,
    `fix` is implement → one correction if validation fails, and `quick` is one
    implementation call. `maxCorrections` is 0 or 1 (default 1; `quick` 0). `architect` produces one proposal and one
    independent critique by default. It returns any remaining concerns with the
@@ -235,7 +235,7 @@ Within a layer, `workflows.defaults` applies to every workflow, and
 ```
 
 Timeouts are milliseconds in config files; flags also accept `90s`, `20m` or `1h30m`. Roles:
-`implementer`, `reviewer`, `corrector` (feature, fix and quick; `planner` only in benchmarks),
+`planner` (feature), `implementer`, `reviewer`, `corrector` (feature, fix and quick),
 `architect` and `critic` (architect), and the `validation` step's timeout.
 
 Project config (`.harness/config.json`, committed with the code):

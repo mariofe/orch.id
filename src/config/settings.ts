@@ -39,7 +39,7 @@ export type WorkflowRole = (typeof WORKFLOW_ROLES)[number];
 export const ROLES_OF: Readonly<Record<WorkflowKind, readonly WorkflowRole[]>> = {
   quick: ['implementer'],
   fix: ['implementer', 'corrector'],
-  feature: ['implementer', 'reviewer', 'corrector'],
+  feature: ['planner', 'implementer', 'reviewer', 'corrector'],
   review: ['reviewer'],
   architect: ['architect', 'critic'],
 };

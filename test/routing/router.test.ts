@@ -221,6 +221,7 @@ describe('TaskRouter: settings layers', () => {
     });
     expect(decision.category).toBe('ui');
     expect(decision.settings.agents).toEqual({
+      planner: 'claude-code',
       implementer: 'claude-code',
       reviewer: 'codex',
       corrector: 'claude-code',
@@ -490,7 +491,12 @@ describe('TaskRouter: classifier', () => {
     const decision = await route({ text: ambiguous });
     expect(decision.category).toBe('ui');
     expect(decision.settings.models).toEqual({});
-    expect(decision.roles.map((r) => r.selected)).toEqual(['codex', 'claude-code', 'codex']);
+    expect(decision.roles.map((r) => r.selected)).toEqual([
+      'claude-code',
+      'codex',
+      'claude-code',
+      'codex',
+    ]);
     // Capped at what the rules' choice (complex-feature) would have had; its own usage is deducted.
     expect(decision.budget.effective.maxCostUsd).toBeCloseTo(0.99);
     expect(decision.budget.origins.maxCostUsd).toBe('classifier-cap');

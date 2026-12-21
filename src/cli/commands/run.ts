@@ -68,7 +68,7 @@ const DEVELOPMENT: Record<'quick' | 'fix' | 'feature', { summary: string; exampl
   },
   feature: {
     summary:
-      'Implement, validate and independently review a feature, correct once if needed, then ask for your approval',
+      'Plan, implement, validate and independently review a feature, correct once if needed, then ask for your approval',
     example: 'harness feature "Add CSV export to the report page" --agent reviewer=codex',
   },
 };

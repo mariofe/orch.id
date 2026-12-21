@@ -232,12 +232,13 @@ const visited = (events: WorkflowEvent[]) =>
   events.flatMap((e) => (e.type === 'step-started' ? [e.stepId] : []));
 
 describe('feature-development workflow (end to end, mock agents, real git and validation)', () => {
-  it('implements, validates, reviews and asks a human, with one call per agent', async () => {
+  it('plans, implements, validates, reviews and asks a human, with one call per agent', async () => {
     const { result, events, approvals, of, worktree, repo, base } = await run({});
 
     expect(result.status).toBe('succeeded');
     if (result.status !== 'succeeded') return;
     expect(visited(events)).toEqual([
+      'plan',
       'implement',
       'validate',
       'snapshot',
@@ -248,10 +249,11 @@ describe('feature-development workflow (end to end, mock agents, real git and va
       'final-approval',
     ]);
 
-    // Default assignments: reviewer = Claude, implementer = Codex. No planner.
-    expect(of('planner')).toHaveLength(0);
+    // Default assignments: planner + reviewer = Claude, implementer = Codex.
+    expect(of('planner').map((r) => r.provider)).toEqual(['claude-code']);
     expect(of('implementer').map((r) => r.provider)).toEqual(['codex']);
     expect(of('reviewer').map((r) => r.provider)).toEqual(['claude-code']);
+    expect(of('planner')[0]?.request.mode).toBe('read-only');
     expect(of('implementer')[0]?.request).toMatchObject({
       mode: 'write',
       workingDirectory: worktree,
@@ -263,7 +265,7 @@ describe('feature-development workflow (end to end, mock agents, real git and va
       branch: 'harness/greet',
       baseCommit: base,
       corrections: 0,
-      plan: null,
+      plan: PLAN,
       review: APPROVE,
       validation: {
         passed: true,
@@ -315,6 +317,7 @@ describe('feature-development workflow (end to end, mock agents, real git and va
       expect(request.prompt).not.toContain('SELF-ASSESSMENT-7731');
       expect(request.prompt).not.toContain('Fixed it');
       expect(request.prompt).toContain("greet(name) must return 'Hello, <name>!'"); // original requirements
+      expect(request.prompt).toContain('AC-1'); // the planner's acceptance criteria
       expect(request.prompt).toContain('diff --git a/src/greet.mjs'); // actual changes from Git
       expect(request.prompt).toContain('- unit (unit-test): passed, exit 0'); // validation results
     }
@@ -328,6 +331,7 @@ describe('feature-development workflow (end to end, mock agents, real git and va
     expect(result.status).toBe('succeeded');
     const agentAttempts = result.state.attempts.filter((a) => a.kind === 'agent');
     expect(agentAttempts.map((a) => [a.stepId, a.context?.role])).toEqual([
+      ['plan', 'planner'],
       ['implement', 'implementer'],
       ['review', 'reviewer'],
       ['correct', 'corrector'],
@@ -342,13 +346,25 @@ describe('feature-development workflow (end to end, mock agents, real git and va
         .entries.filter((e) => e.status === 'included' || e.status === 'truncated')
         .map((e) => e.id);
 
+    // Planner: requirements and on-demand repository state; nothing from later stages.
+    expect(included('plan')).toEqual(
+      expect.arrayContaining([
+        'harness:instructions',
+        'role:planner',
+        'task:requirements',
+        'repo:head',
+        'repo:tree',
+      ]),
+    );
+    expect(manifest('plan').session).toEqual({ mode: 'fresh' });
+
     // Implementer starts the implementation session lineage.
     expect(manifest('implement').session).toEqual({
       mode: 'fresh',
       key: `${result.runId}:implementation:0`,
     });
     expect(included('implement')).toEqual(
-      expect.arrayContaining(['harness:instructions', 'role:implementer', 'task:requirements']),
+      expect.arrayContaining(['plan:acceptance-criteria', 'plan:approach']),
     );
 
     // Corrector (same provider) continues it: stable material is not resent.
@@ -486,8 +502,8 @@ describe('feature-development workflow (end to end, mock agents, real git and va
     expect(result.status).toBe('failed');
     if (result.status !== 'failed') return;
     expect(result.error).toMatchObject({
-      stepId: 'implement',
-      message: expect.stringContaining('Prompt builder of "implement" threw'),
+      stepId: 'plan',
+      message: expect.stringContaining('Prompt builder of "plan" threw'),
     });
   });
 
@@ -500,6 +516,7 @@ describe('feature-development workflow (end to end, mock agents, real git and va
     if (result.status !== 'succeeded') return;
     expect(result.output.corrections).toBe(1);
     expect(visited(events)).toEqual([
+      'plan',
       'implement',
       'validate',
       'snapshot',
@@ -563,6 +580,7 @@ describe('feature-development workflow (end to end, mock agents, real git and va
       },
     });
     // Exactly one call per agent step.
+    expect(of('planner')).toHaveLength(1);
     expect(of('implementer')).toHaveLength(1);
     expect(of('reviewer')).toHaveLength(1);
     expect(of('corrector')).toHaveLength(1);
@@ -675,6 +693,7 @@ describe('feature-development workflow (end to end, mock agents, real git and va
           workflows: {
             feature: {
               agents: {
+                planner: 'codex',
                 implementer: 'claude-code',
                 reviewer: 'codex',
                 corrector: 'codex',
@@ -686,6 +705,7 @@ describe('feature-development workflow (end to end, mock agents, real git and va
     );
     expect(viaConfig.result.status).toBe('succeeded');
     expect(viaConfig.roles.map((r) => `${r.role}:${r.provider}`)).toEqual([
+      'planner:codex',
       'implementer:claude-code',
       'reviewer:codex',
       'corrector:codex',
@@ -844,8 +864,11 @@ describe('feature task state, resumption and context compaction', () => {
       corrections: { used: 0, max: 1 },
       final: null,
     });
-    expect(stored?.completedStages).toEqual(['implement', 'validate', 'snapshot']);
-    expect(Object.keys(stored?.sessions ?? {}).sort()).toEqual(['implement']);
+    expect(stored?.acceptanceCriteria.map((c) => c.id)).toEqual(
+      PLAN.acceptanceCriteria.map((c) => c.id),
+    );
+    expect(stored?.completedStages).toEqual(['plan', 'implement', 'validate', 'snapshot']);
+    expect(Object.keys(stored?.sessions ?? {}).sort()).toEqual(['implement', 'plan']);
     // Verbose material is archived, not kept in the task state.
     expect(stored?.archived).toEqual(
       expect.arrayContaining(['greet.implement.1', 'greet.validate.1']),
@@ -864,7 +887,7 @@ describe('feature task state, resumption and context compaction', () => {
     expect(result.output.corrections).toBe(1);
     // Nothing that had completed ran again: process 2 reviewed and corrected.
     expect(p2.agents.roles.map((r) => r.role)).toEqual(['reviewer', 'corrector']);
-    expect(p1.agents.roles.map((r) => r.role)).toEqual(['implementer']);
+    expect(p1.agents.roles.map((r) => r.role)).toEqual(['planner', 'implementer']);
 
     const final = (await p2.tasks.get('greet'))?.data;
     expect(final).toMatchObject({

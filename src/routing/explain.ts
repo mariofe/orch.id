@@ -8,7 +8,7 @@ const WORKFLOW_SHAPE: Readonly<Record<WorkflowKind, string>> = {
   quick: 'implement → commit; writes in a task worktree',
   fix: 'implement → validate → correct (bounded); writes in a task worktree',
   feature:
-    'implement → validate → review → one correction if needed → your approval; writes in a task worktree',
+    'plan → implement → validate → review → one correction if needed → your approval; writes in a task worktree',
   review: 'read-only review of existing changes',
   architect: 'proposal → independent critique; optional revisions; read-only',
 };

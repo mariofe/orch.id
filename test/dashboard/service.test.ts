@@ -159,8 +159,8 @@ describe('dashboard task and project integration', () => {
         expect((await dashboard.overview(project.id)).metrics).toMatchObject({
           runs: 1,
           passed: 1,
-          // Implement and review: no planner, one call each.
-          agentAttempts: 2,
+          // Plan, implement and review: one call each.
+          agentAttempts: 3,
         });
         expect(
           (await dashboard.detail(row.taskId)).logs.some((line) => line.text === 'Done.'),
