@@ -76,7 +76,7 @@ export class ProviderAvailability {
     if (!provider) return { ...base, status: 'unregistered', reason: 'not a registered provider' };
     const problem = capabilityProblem(provider, needs, model);
     if (problem !== undefined) return { ...base, status: 'unsupported', reason: problem };
-    const cooldown = await this.options.cooldowns?.active(providerId);
+    const cooldown = await this.options.cooldowns?.active(providerId, model);
     if (cooldown) {
       return {
         ...base,

@@ -725,6 +725,12 @@ that explains itself (sources, scores, origins, candidate checks, problems);
   Sessions stay with their owner (`provider:session` ids); a chain never moves a
   session. A chain's capabilities are the intersection of its members, so
   `executeAgent` still fails closed.
+- **Used-up credits are `RATE_LIMITED`** (`classifyErrorMessage`): the call did no
+  work, so it may fall back. Cooldowns are per provider and model
+  (`cooldownKey`); fallback entries may be `provider:model`. Without configured
+  fallbacks, the other registered providers are the chain
+  (`rateLimit.fallbackToOtherProviders`, default on), always after the configured
+  provider, in registration order: no provider is ranked above another.
 - **Candidates are checked, not trusted.** Registration, capability (write,
   structured output, model allow-list), cooldown, then health. A run with no usable
   candidate for a role does not start (`ROUTING_FAILED`). An explicit per-run provider

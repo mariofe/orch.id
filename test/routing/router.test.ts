@@ -202,6 +202,7 @@ describe('TaskRouter: settings layers', () => {
     const { route } = setup({
       workflows: { feature: { agents: { reviewer: 'codex' }, maxCorrections: 0 } },
       routing: {
+        rateLimit: { fallbackToOtherProviders: false },
         categories: {
           ui: {
             agents: { implementer: 'claude-code' },
@@ -335,6 +336,61 @@ describe('TaskRouter: providers, fallbacks and availability', () => {
       selected: 'claude-code',
       chain: [{ providerId: 'claude-code', model: null }],
     });
+  });
+
+  it('falls back to the other registered providers when none are configured', async () => {
+    const decision = await setup().route({ text: 'Rename the helper' });
+    expect(decision.roles[0]).toMatchObject({
+      preferred: 'codex',
+      selected: 'codex',
+      fallbacksFrom: 'the other registered providers (automatic)',
+      chain: [
+        { providerId: 'codex', model: null },
+        { providerId: 'claude-code', model: null },
+      ],
+    });
+    const off = await setup({ routing: { rateLimit: { fallbackToOtherProviders: false } } }).route({
+      text: 'Rename the helper',
+    });
+    expect(off.roles[0]).toMatchObject({ fallbacksFrom: null, agentId: 'codex' });
+  });
+
+  it('falls back to another model of the same provider, and skips a model out of credits', async () => {
+    const config = {
+      workflows: {
+        quick: { agents: { implementer: 'claude-code' }, models: { implementer: 'opus' } },
+      },
+      routing: { fallbacks: { implementer: ['claude-code:sonnet', 'codex'] } },
+    };
+    const { route, cooldowns } = setup(config);
+    const decision = await route({ text: 'Rename the helper' });
+    expect(decision.roles[0]).toMatchObject({
+      selected: 'claude-code',
+      model: 'opus',
+      chain: [
+        { providerId: 'claude-code', model: 'opus' },
+        { providerId: 'claude-code', model: 'sonnet' },
+        { providerId: 'codex', model: null },
+      ],
+    });
+    expect(explainRoute(decision)).toMatch(
+      /switches claude-code \(opus\) → claude-code \(sonnet\) → codex on RATE_LIMITED/,
+    );
+    // Opus ran out of credits: routing starts with Sonnet, same provider.
+    await cooldowns.record('claude-code', 60_000, 'out of credits', 'opus');
+    const later = await route({ text: 'Rename the helper' });
+    expect(later.roles[0]?.candidates.map((c) => `${c.model ?? '-'}:${c.status}`)).toEqual([
+      'opus:cooling-down',
+      'sonnet:unverified',
+      '-:unverified',
+    ]);
+    expect(later.roles[0]).toMatchObject({ selected: 'claude-code', model: 'sonnet' });
+  });
+
+  it('refuses malformed fallback entries', () => {
+    for (const entry of ['claude-code:--yolo', 'Not An Id', 'codex:']) {
+      expect(() => parseConfig({ routing: { fallbacks: { default: [entry] } } })).toThrow();
+    }
   });
 
   it('can skip health checks', async () => {

@@ -225,7 +225,7 @@ describe('fallbacks and budgets in real runs', () => {
     expect(route.out).toMatch(/codex cooling-down: rate limited/);
     expect(route.out).toMatch(/implementer {2}claude-code/);
     const doctor = await second.run(['doctor']);
-    expect(doctor.out).toMatch(/codex is rate-limited: routing skips it until/);
+    expect(doctor.out).toMatch(/codex is rate-limited or out of credits: routing skips it until/);
   });
 
   it('does not switch providers when --no-fallback is given', async () => {

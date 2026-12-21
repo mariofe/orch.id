@@ -81,7 +81,7 @@ export class FallbackAgentProvider implements AgentProvider {
   ) {
     if (options.chain.length === 0) throw new Error('A fallback chain needs a candidate');
     this.id = fallbackProviderId(options.chain, options.fallbackOn);
-    this.displayName = `Fallback ${options.chain.map((c) => c.providerId).join(' → ')}`;
+    this.displayName = `Fallback ${options.chain.map((c) => (c.model === null ? c.providerId : `${c.providerId}:${c.model}`)).join(' → ')}`;
     const providers = options.chain.map((c) => options.agents.get(c.providerId));
     const all = (f: (caps: AgentCapabilities) => boolean) =>
       providers.every((p) => f(p.capabilities));
@@ -104,10 +104,11 @@ export class FallbackAgentProvider implements AgentProvider {
   }
 
   async run(request: AgentRequest, context: AgentRunContext): Promise<AgentResponse> {
-    const { chain } = this.options;
     if (request.sessionId !== undefined) {
       const owner = decodeSession(request.sessionId);
-      const candidate = owner && chain.find((c) => c.providerId === owner.providerId);
+      // The session stays with its provider; of its models, one not out of credits first.
+      const candidate =
+        owner && (await this.#order()).find((c) => c.providerId === owner.providerId);
       if (!owner || !candidate) {
         throw new AgentExecutionError(
           'SESSION_UNAVAILABLE',
@@ -129,14 +130,17 @@ export class FallbackAgentProvider implements AgentProvider {
           ?.record(
             candidate.providerId,
             this.options.cooldownMs ?? 0,
-            `rate limited: ${response.error.message}`,
+            `rate limited or out of credits: ${response.error.message}`,
+            candidate.model,
           )
           .catch(() => undefined);
       }
       const next = ordered[index + 1];
       const eligible = (this.options.fallbackOn as readonly string[]).includes(code);
       if (!next || !eligible || context.signal.aborted) return withUsage(response, usage);
-      const message = `${candidate.providerId} failed with ${code}; falling back to ${next.providerId}${next.model === null ? '' : ` (${next.model})`}`;
+      const label = (c: FallbackCandidate) =>
+        `${c.providerId}${c.model === null ? '' : ` (${c.model})`}`;
+      const message = `${label(candidate)} failed with ${code}; falling back to ${label(next)}`;
       this.options.logger?.warn(message);
       context.emit({ type: 'diagnostic', level: 'warn', message });
     }
@@ -171,17 +175,17 @@ export class FallbackAgentProvider implements AgentProvider {
 
   /** Candidates cooling down move to the end, in chain order. */
   async #order(): Promise<FallbackCandidate[]> {
-    const cooling = new Set<string>();
+    const cooling = new Set<FallbackCandidate>();
     if (this.options.cooldowns) {
       for (const c of this.options.chain) {
-        if (await this.options.cooldowns.active(c.providerId).catch(() => undefined)) {
-          cooling.add(c.providerId);
+        if (await this.options.cooldowns.active(c.providerId, c.model).catch(() => undefined)) {
+          cooling.add(c);
         }
       }
     }
     return [
-      ...this.options.chain.filter((c) => !cooling.has(c.providerId)),
-      ...this.options.chain.filter((c) => cooling.has(c.providerId)),
+      ...this.options.chain.filter((c) => !cooling.has(c)),
+      ...this.options.chain.filter((c) => cooling.has(c)),
     ];
   }
 

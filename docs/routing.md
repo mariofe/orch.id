@@ -107,16 +107,34 @@ and review from implementation; change them freely.
 
 ### Fallbacks
 
-`routing.fallbacks` lists, per role (or `default` for all roles), providers to try
-when the preferred one can't be used:
+When a provider or model is rate-limited or **out of credits** (a used-up plan
+allowance, a low credit balance, an exceeded quota or spending limit), the task
+moves on to the next candidate instead of failing.
+
+**Without any configuration**, every other registered provider is a fallback, with
+its default model: a task routed to `codex` switches to `claude-code` when Codex's
+credits run out, and the other way round. No provider is preferred; the one you
+configured always goes first. Turn this off with
+`routing.rateLimit.fallbackToOtherProviders: false`.
+
+`routing.fallbacks` sets the list yourself, per role (or `default` for all roles).
+An entry is a provider id (its default model) or `provider:model`, so a role can
+fall back to a cheaper model of the same provider first:
 
 ```json
-{ "routing": { "fallbacks": { "default": ["claude-code"], "reviewer": ["codex"] } } }
+{
+  "routing": {
+    "fallbacks": {
+      "default": ["claude-code:sonnet", "codex"],
+      "reviewer": ["codex"]
+    }
+  }
+}
 ```
 
 Fallbacks come from the last layer that defines them for the role (global, global
-category, project, project category). A project may list only provider ids; it can't
-add providers you haven't installed.
+category, project, project category). A project may list only providers (and
+models) of providers you have installed; it can't add providers.
 
 **When routing** (before the run), each candidate is checked, in order:
 
@@ -124,7 +142,7 @@ add providers you haven't installed.
 | -------------- | -------------------------------------------------------------- |
 | `available`    | registered, has what the role needs, passed its health check   |
 | `unverified`   | usable, but not checked (`--no-check`, or no health check)     |
-| `cooling-down` | rate-limited recently; skipped until the cooldown ends         |
+| `cooling-down` | rate-limited or out of credits recently; skipped until later   |
 | `unavailable`  | health check failed (not installed, not signed in)             |
 | `unsupported`  | lacks write mode or structured output the role needs, or model |
 | `unregistered` | no such provider                                               |
@@ -143,10 +161,13 @@ files. Each switch prints a warning (`! codex failed with RATE_LIMITED; falling 
 to claude-code`).
 
 - A session stays with the provider that started it. A continued session never
-  falls back mid-conversation.
-- A rate limit puts the provider on a **cooldown** (`routing.rateLimit.cooldownMs`,
-  default 15 min), stored under the state directory. Routing skips it until then,
-  and fallback chains try it last. `harness doctor` lists active cooldowns.
+  moves to another provider; it may continue on another model of that provider
+  when its model is cooling down.
+- A rate limit or used-up credits put the **model** (or the provider's default
+  model) on a **cooldown** (`routing.rateLimit.cooldownMs`, default 15 min), stored
+  under the state directory. Routing skips it until then, and fallback chains try it
+  last, so the next task starts with a model that still has credits. Other models
+  of the same provider stay usable. `harness doctor` lists active cooldowns.
 - `--no-fallback` disables chains for a run. So does choosing the provider for this
   run (`--provider` / `--agent`): you asked for that one.
   `routing.rateLimit.fallback: false` keeps the routing-time selection but never
@@ -155,9 +176,10 @@ to claude-code`).
 ### Models
 
 A model setting belongs to the provider it was set for. When a fallback is selected
-instead, it uses its own configured default model, and `route` says so. Inside a
-fallback chain, each provider runs with its own model (the preferred one with the
-selected model, the others with their defaults).
+instead, it uses the model its entry names (`claude-code:sonnet`), or its own
+configured default model, and `route` says so. Inside a fallback chain, each
+candidate runs with its own model; `route` shows the chain as
+`claude-code (opus) → claude-code (sonnet) → codex`.
 
 ## Budgets
 
@@ -200,7 +222,7 @@ Budgets complement, not replace, the workflow bounds (`maxCorrections`,
 - `rules`: keyword rules only (no regular expressions)
 - `categories.<category>`: workflow settings (`agents`, `models`, `timeouts`,
   corrections, validation selection), `budget` (lower only) and `fallbacks`
-- `fallbacks`: provider ids per role
+- `fallbacks`: provider ids (or `provider:model`) per role
 - `budget`: lower only
 
 It cannot remap categories to workflows, enable the classifier, set limits, or name

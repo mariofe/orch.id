@@ -65,14 +65,19 @@ describe('FallbackAgentProvider', () => {
     expect(a.calls[0]?.request.model).toBe('model-a');
     expect(b.calls[0]?.request.model).toBeUndefined();
     expect(b.calls[0]?.request.mode).toBe('write');
-    expect(await cooldowns.active('alpha')).toMatchObject({
-      reason: expect.stringMatching(/rate limited/),
+    // The cooldown is for the model that ran out, not the whole provider.
+    expect(await cooldowns.active('alpha', 'model-a')).toMatchObject({
+      model: 'model-a',
+      reason: expect.stringMatching(/rate limited or out of credits/),
     });
+    expect(await cooldowns.active('alpha')).toBeUndefined();
     expect(events).toContainEqual(
       expect.objectContaining({
         type: 'diagnostic',
         level: 'warn',
-        message: expect.stringMatching(/alpha failed with RATE_LIMITED; falling back to beta/),
+        message: expect.stringMatching(
+          /alpha \(model-a\) failed with RATE_LIMITED; falling back to beta/,
+        ),
       }),
     );
   });
@@ -154,11 +159,50 @@ describe('FallbackAgentProvider', () => {
     expect(decodeSession('plain')).toBeUndefined();
   });
 
+  it('switches to another model of the same provider when one runs out of credits', async () => {
+    const claude = new MockAgentProvider({
+      id: 'claude',
+      replies: (request) =>
+        request.model === 'opus'
+          ? {
+              error: {
+                code: 'RATE_LIMITED',
+                message: 'Credit balance is too low',
+                retryable: true,
+              },
+            }
+          : { output: `done by ${request.model ?? '?'}`, sessionId: 's-2' },
+    });
+    const agents = new AgentRegistry([claude]);
+    const cooldowns = new RateLimitCooldowns(new InMemoryRecordStore<Cooldown>());
+    const provider = new FallbackAgentProvider({
+      chain: [
+        { providerId: 'claude', model: 'opus' },
+        { providerId: 'claude', model: 'sonnet' },
+      ],
+      agents,
+      fallbackOn: ['RATE_LIMITED'],
+      cooldowns,
+      cooldownMs: 60_000,
+    });
+    const first = await executeAgent(provider, { prompt: 'p', workingDirectory: cwd });
+    expect(first.output).toBe('done by sonnet');
+    expect(claude.calls.map((c) => c.request.model)).toEqual(['opus', 'sonnet']);
+    // Later calls, including a continued session, start with the model that has credits.
+    const next = await executeAgent(provider, {
+      prompt: 'again',
+      workingDirectory: cwd,
+      ...(first.sessionId !== undefined && { sessionId: first.sessionId }),
+    });
+    expect(next.status).toBe('succeeded');
+    expect(claude.calls.map((c) => c.request.model)).toEqual(['opus', 'sonnet', 'sonnet']);
+  });
+
   it('tries providers that are cooling down last', async () => {
     const a = new MockAgentProvider({ id: 'alpha' });
     const b = new MockAgentProvider({ id: 'beta' });
     const { provider, cooldowns, time } = setup(a, b);
-    await cooldowns.record('alpha', 60_000, 'rate limited');
+    await cooldowns.record('alpha', 60_000, 'rate limited', 'model-a');
     await executeAgent(provider, { prompt: 'p', workingDirectory: cwd });
     expect([a.calls.length, b.calls.length]).toEqual([0, 1]);
     time.advance(61_000);

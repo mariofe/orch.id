@@ -34,6 +34,7 @@ import {
 import { classifyWithAgent, type ClassifierOutcome } from './classifier.js';
 import {
   FALLBACK_SAFE_CODES,
+  parseFallbackEntry,
   type CategoryProfile,
   type FallbackCode,
   type ProjectRouting,
@@ -399,19 +400,37 @@ export class TaskRouter {
       ['project routing.fallbacks', request.project?.routing?.fallbacks],
       ['project routing.categories fallbacks', projectProfile?.fallbacks],
     ]);
+    // Without configured fallbacks, the other registered providers take over
+    // (no provider preferred: the configured one always goes first).
+    const others = this.deps.agents
+      .ids()
+      .filter((id) => id !== preferred && !id.startsWith('fallback-'));
+    const automatic =
+      !configured && this.#routing.rateLimit.fallbackToOtherProviders && others.length > 0
+        ? { list: others, from: 'the other registered providers (automatic)' }
+        : undefined;
+    const offered = configured ?? automatic;
     let fallbacksDisabled: string | null = null;
-    if (configured && configured.list.length > 0) {
+    if (offered && offered.list.length > 0) {
       if (request.fallback === false) fallbacksDisabled = 'disabled for this run (--no-fallback)';
       else if (preferredFrom === 'execution') fallbacksDisabled = 'provider chosen for this run';
     }
-    const spec = fallbacksDisabled === null ? configured : undefined;
-    const ids = [...new Set([preferred, ...(spec?.list ?? [])])];
+    const spec = fallbacksDisabled === null ? offered : undefined;
+    const entries = [
+      { providerId: preferred, model: preferredModel },
+      ...(spec?.list ?? []).map(parseFallbackEntry),
+    ];
+    const seen = new Set<string>();
+    const unique = entries.filter((e) => {
+      const key = `${e.providerId}\0${e.model ?? ''}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
     const needs = ROLE_NEEDS[role];
     const candidates = await Promise.all(
-      ids.map((id, i) =>
-        this.deps.availability.check(id, needs, i === 0 ? preferredModel : null, {
-          health: options.check,
-        }),
+      unique.map((e) =>
+        this.deps.availability.check(e.providerId, needs, e.model, { health: options.check }),
       ),
     );
     const usable = candidates.filter((c) => USABLE.has(c.status));
@@ -426,7 +445,10 @@ export class TaskRouter {
         ? fallbackProviderId(chain, options.fallbackOn)
         : (selected?.providerId ?? null);
     const modelNote =
-      selected && selected.providerId !== preferred && preferredModel !== null
+      selected &&
+      selected.providerId !== preferred &&
+      preferredModel !== null &&
+      selected.model === null
         ? `"${preferredModel}" was set for ${preferred}; ${selected.providerId} uses its configured default model`
         : null;
     return {

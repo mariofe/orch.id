@@ -92,7 +92,9 @@ export function registerDoctorCommand(program: Command, ctx: CommandContext): vo
         } else {
           for (const health of results) ctx.io.out(formatHealth(health));
           for (const c of cooldowns) {
-            ctx.io.out(`     ${c.providerId} is rate-limited: routing skips it until ${c.until}\n`);
+            ctx.io.out(
+              `     ${c.providerId}${c.model === undefined ? '' : ` (${c.model})`} is rate-limited or out of credits: routing skips it until ${c.until}\n`,
+            );
           }
           if (project) ctx.io.out(formatProject(project, roles, settingsProblems));
         }

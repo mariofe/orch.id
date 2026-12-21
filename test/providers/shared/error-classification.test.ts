@@ -13,6 +13,16 @@ describe('classifyErrorMessage', () => {
     ['Request rejected (429)', 'RATE_LIMITED'],
     ["You've hit your usage limit. Try again later.", 'RATE_LIMITED'],
     ['Server is temporarily limiting requests', 'RATE_LIMITED'],
+    ['Credit balance is too low', 'RATE_LIMITED'],
+    ['API Error: 400 Your credit balance is too low to access the Anthropic API.', 'RATE_LIMITED'],
+    [
+      'You exceeded your current quota, please check your plan and billing details.',
+      'RATE_LIMITED',
+    ],
+    ['insufficient_quota', 'RATE_LIMITED'],
+    ['Your credits have been used up. Purchase more credits to continue.', 'RATE_LIMITED'],
+    ['You have reached your monthly spending limit', 'RATE_LIMITED'],
+    ["You've hit your Opus limit · resets Mon 9am", 'RATE_LIMITED'],
     ["There's an issue with the selected model (x).", 'MODEL_UNAVAILABLE'],
     ['Model claude-x not found', 'MODEL_UNAVAILABLE'],
     [

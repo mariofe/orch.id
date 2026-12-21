@@ -124,7 +124,7 @@ export function explainRoute(decision: RoutingDecision): string {
     if (r.modelNote !== null) lines.push(`               ${r.modelNote}`);
     if (r.chain.length > 1) {
       lines.push(
-        `               switches ${r.chain.map((x) => x.providerId).join(' → ')} on ${decision.fallbackOn.join(', ')}`,
+        `               switches ${r.chain.map((x) => (x.model === null ? x.providerId : `${x.providerId} (${x.model})`)).join(' → ')} on ${decision.fallbackOn.join(', ')} (rate limits and used-up credits count as RATE_LIMITED)`,
       );
     }
   }

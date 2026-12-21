@@ -84,9 +84,29 @@ export const ProjectRoutingRuleSchema = z
   .strictObject(ruleShape)
   .refine(hasCondition, { error: 'a rule needs keywords, minWords or maxWords' });
 
+/**
+ * A fallback: a provider id (its configured default model), or
+ * `provider:model` for a specific model, e.g. `claude-code:sonnet`.
+ */
+export const FallbackEntrySchema = z.string().superRefine((value, ctx) => {
+  const { providerId, model } = parseFallbackEntry(value);
+  if (!ProviderIdSchema.safeParse(providerId).success) {
+    ctx.addIssue({ code: 'custom', message: 'must be "provider" or "provider:model"' });
+  } else if (model !== null && !ModelNameSchema.safeParse(model).success) {
+    ctx.addIssue({ code: 'custom', message: `"${model}" is not a valid model name` });
+  }
+});
+
+export function parseFallbackEntry(value: string): { providerId: string; model: string | null } {
+  const index = value.indexOf(':');
+  return index < 0
+    ? { providerId: value, model: null }
+    : { providerId: value.slice(0, index), model: value.slice(index + 1) };
+}
+
 const FallbacksSchema = z.partialRecord(
   z.enum([...WORKFLOW_ROLES, 'default']),
-  z.array(ProviderIdSchema).max(5),
+  z.array(FallbackEntrySchema).max(5),
 );
 
 /** A category's settings: the same keys as a workflow's, plus its budget. */
@@ -119,6 +139,12 @@ export const RoutingConfigSchema = z.strictObject({
     .strictObject({
       /** Switch to the next candidate when one of `fallbackOn` happens. */
       fallback: z.boolean().default(true),
+      /**
+       * When no fallbacks are configured for a role, fall back to every other
+       * registered provider (its default model), in registration order. No
+       * provider is preferred: the configured one always goes first.
+       */
+      fallbackToOtherProviders: z.boolean().default(true),
       fallbackOn: z.array(z.enum(FALLBACK_SAFE_CODES)).default([...FALLBACK_SAFE_CODES]),
       /** How long a rate-limited provider is skipped by routing. */
       cooldownMs: z
