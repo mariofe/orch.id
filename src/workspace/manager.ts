@@ -366,7 +366,20 @@ export class WorkspaceManager implements WorkspaceLifecycle {
       : await this.#git.writeWorkingTree(workspace.path);
     const headCommit = commit ?? (await this.#git.output(['rev-parse', 'HEAD'], workspace.path));
     const changes = await collectTreeChanges(this.#git, workspace.path, workspace.baseCommit, tree);
-    return { ...changes, headCommit };
+    const ahead = await this.#git.output(
+      ['rev-list', '--count', `${workspace.baseCommit}..${headCommit}`],
+      workspace.path,
+    );
+    const committed = await this.#git.output(['rev-parse', `${headCommit}^{tree}`], workspace.path);
+    return {
+      ...changes,
+      headCommit,
+      summary: {
+        ...changes.summary,
+        commitsAhead: Number.parseInt(ahead, 10) || 0,
+        uncommitted: committed !== tree,
+      },
+    };
   }
 
   async #diffSource(taskId: string): Promise<{ workspace: WorkspaceRecord; commit?: string }> {
@@ -414,6 +427,8 @@ export class WorkspaceManager implements WorkspaceLifecycle {
         'commit',
         '--quiet',
         '--no-verify',
+        // Keep lines starting with "#" (Markdown headings in the description).
+        '--cleanup=whitespace',
         '-m',
         message,
       ],

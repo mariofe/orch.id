@@ -160,7 +160,7 @@ export interface DevelopmentRunOptions {
   readonly routing?: StoredRouting;
   readonly workflowOptions?: Pick<
     FeatureWorkflowOptions,
-    'timeouts' | 'maxDiffChars' | 'continueImplementationSession'
+    'timeouts' | 'maxDiffChars' | 'commitAuthor' | 'continueImplementationSession'
   >;
 }
 

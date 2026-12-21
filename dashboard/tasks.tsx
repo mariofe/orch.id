@@ -421,11 +421,7 @@ export function NewTask({
             <input type="checkbox" name="projectCheckout" />
             <span>
               Edit on a task branch in the project folder
-              <small>
-                {' '}
-                Requires a clean checkout. The task branch stays checked out, with the changes left
-                uncommitted so your IDE shows them.
-              </small>
+              <small> Requires a clean checkout. The task branch stays checked out.</small>
             </span>
           </label>
         )}

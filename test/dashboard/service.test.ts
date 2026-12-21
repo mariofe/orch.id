@@ -177,14 +177,11 @@ describe('dashboard task and project integration', () => {
         expect(changed).toHaveBeenCalledWith(row.taskId);
         const cliStatus = await localCli.run(['status', '--json']);
         expect(cliStatus.out).toContain(row.taskId);
+        expect(await repo.sh(['status', '--porcelain'])).toBe('');
         if (projectCheckout) {
-          // Nothing is committed: the task's edits are open changes on the task
-          // branch in the project folder, where the user's IDE shows them.
           expect(await repo.sh(['branch', '--show-current'])).toBe(`harness/${row.taskId}`);
-          expect(await repo.sh(['status', '--porcelain'])).toBe(' M src/greet.mjs');
-          expect(await repo.sh(['rev-parse', 'HEAD'])).toBe(await repo.sh(['rev-parse', 'main']));
-        } else {
-          expect(await repo.sh(['status', '--porcelain'])).toBe('');
+          // The task's work is one commit with a descriptive message.
+          expect(await repo.sh(['log', '-1', '--format=%B'])).toContain('M src/greet.mjs');
         }
       } finally {
         unsubscribe();

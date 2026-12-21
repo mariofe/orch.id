@@ -276,19 +276,25 @@ describe('feature-development workflow (end to end, mock agents, real git and va
       },
       changes: {
         round: 1,
-        summary: { filesChanged: 1, commitsAhead: 0 },
+        summary: { filesChanged: 1, commitsAhead: 1 },
         files: [{ path: 'src/greet.mjs', status: 'modified' }],
       },
       approval: { approved: true, approver: 'alice' },
     });
-    // Nothing is committed: the work is an open change in the task worktree,
-    // the branch still points at the base, and the user's checkout is untouched.
-    expect(output.headCommit).toBe(base);
-    expect(await repo.sh(['rev-parse', 'harness/greet'])).toBe(base);
-    expect(await readFile(path.join(worktree, 'src', 'greet.mjs'), 'utf8')).toBe(GOOD);
-    expect(await git.output(['status', '--porcelain'], worktree)).toBe(' M src/greet.mjs');
-    expect(await git.output(['diff', '--cached', '--name-only'], worktree)).toBe('');
+    // The work is a commit on the task branch; the user's checkout is untouched.
+    expect(output.headCommit).toBe(await repo.sh(['rev-parse', 'harness/greet']));
+    expect(await repo.sh(['show', 'harness/greet:src/greet.mjs'])).toBe(GOOD.trimEnd());
     expect(await repo.sh(['status', '--porcelain'])).toBe('');
+    // A real description, not "harness task (round 1)".
+    expect((await repo.sh(['log', '-1', '--format=%B', 'harness/greet'])).trimEnd()).toBe(
+      [
+        'Greet by name',
+        PLAN.summary,
+        SELF_ASSESSMENT,
+        'M src/greet.mjs (+2/-2)',
+        'Task: greet',
+      ].join('\n\n'),
+    );
     expect(await repo.sh(['rev-parse', 'main'])).toBe(base);
 
     // A human saw a summary of the final changes.
@@ -566,7 +572,7 @@ describe('feature-development workflow (end to end, mock agents, real git and va
     if (result.status === 'succeeded') {
       expect(result.output.corrections).toBe(1);
       expect(result.output.changes.round).toBe(2);
-      expect(result.output.changes.summary.commitsAhead).toBe(0);
+      expect(result.output.changes.summary.commitsAhead).toBe(2);
     }
   });
 

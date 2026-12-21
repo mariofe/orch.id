@@ -392,6 +392,7 @@ export class BenchmarkRunner {
           agents: strategy.agents,
           models: strategy.models,
           maxCorrections,
+          commitAuthor: SNAPSHOT_AUTHOR,
           continueImplementationSession: strategy.session === 'resume',
           ...(options.timeouts && { timeouts: options.timeouts }),
           context: {

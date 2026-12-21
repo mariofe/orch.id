@@ -21,6 +21,7 @@ import type { AgentCapabilities } from '../../core/agent/provider.js';
 import type { ProjectMemoryManager } from '../../memory/store.js';
 import type { AgentRole } from '../../context/types.js';
 import type { GitClient } from '../../workspace/git.js';
+import { commitMessage } from './commit-message.js';
 import { summarizeFindings } from './compaction.js';
 import { buildFeaturePrompt } from './context.js';
 import { formatReviewFeedback, formatValidationForCorrection } from './prompts.js';
@@ -66,11 +67,14 @@ export const MAX_CORRECTIONS_LIMIT = 1;
 export interface FeatureWorkspacePort {
   changes(taskId: string): Promise<ChangeSet>;
   diff(taskId: string): Promise<string>;
-  /**
-   * The working state as a tree and its changes. Must not commit, stage or
-   * change files: the task's edits stay uncommitted for the user.
-   */
+  /** The working state as a tree and its changes against the base. */
   snapshot(taskId: string): Promise<WorkingSnapshot>;
+  /** Commits everything in the worktree on the task branch; `undefined` if clean. */
+  commit(
+    taskId: string,
+    message: string,
+    options?: { author?: { name: string; email: string } },
+  ): Promise<string | undefined>;
 }
 
 export interface FeatureWorkflowOptions {
@@ -89,6 +93,8 @@ export interface FeatureWorkflowOptions {
   readonly timeouts?: Partial<Record<FeatureRole | 'validation', number>>;
   /** Diff characters given to the reviewer. Default 60 000. */
   readonly maxDiffChars?: number;
+  /** Identity of the harness's commits on the task branch. */
+  readonly commitAuthor?: { readonly name: string; readonly email: string };
   /**
    * Context assembly. Default: a new ContextBuilder with default budgets, no
    * project knowledge and no on-demand repository state.
@@ -111,6 +117,8 @@ const DEFAULT_TIMEOUTS: Readonly<Record<FeatureRole | 'validation', number>> = {
   corrector: 30 * 60_000,
   validation: 60 * 60_000,
 };
+
+const DEFAULT_AUTHOR = { name: 'orch.id', email: 'harness@localhost' };
 
 /**
  * Which stages a development workflow has. All variants share the same steps,
@@ -263,6 +271,7 @@ function buildDevelopmentWorkflow<TOutput>(
   const continueSession =
     (options.continueImplementationSession ?? true) && agents.corrector === agents.implementer;
   const maxDiffChars = options.maxDiffChars ?? 60_000;
+  const author = options.commitAuthor ?? DEFAULT_AUTHOR;
   const validationOptions = options.validation;
   const { workspaces } = options;
   const contextDeps = {
@@ -333,13 +342,38 @@ function buildDevelopmentWorkflow<TOutput>(
 
   const snapshot = step.tool({
     id: 'snapshot',
-    description: 'Record the uncommitted working state (as a Git tree) and collect the diff',
+    description: 'Commit the round on the task branch with a descriptive message, collect the diff',
     output: ChangeSnapshotSchema,
     maxVisits: rounds,
     run: async (ctx): Promise<ChangeSnapshot> => {
       const workspace = requireWorkspace(ctx);
       const round = ctx.visits('snapshot');
-      // Nothing is committed: the changes stay uncommitted for the user's Git tools.
+      const before = await workspaces.snapshot(workspace.taskId);
+      const correction =
+        round > 1
+          ? ctx.output({ id: 'prepare-correction', outputSchema: CorrectionRequestSchema })
+          : undefined;
+      const report =
+        round > 1
+          ? ctx.output({ id: 'correct', outputSchema: z.string() })
+          : ctx.output({ id: 'implement', outputSchema: z.string() });
+      await workspaces.commit(
+        workspace.taskId,
+        commitMessage({
+          taskId: workspace.taskId,
+          title: ctx.input.title,
+          requirements: ctx.input.requirements,
+          round,
+          plan: variant.plan
+            ? ctx.output({ id: 'plan', outputSchema: ImplementationPlanSchema })
+            : undefined,
+          report,
+          correction,
+          files: round > 1 ? changedSince(ctx.output(SNAPSHOT_REF), before) : before.files,
+        }),
+        { author },
+      );
+      // Committing does not change the content, so the tree stays the same.
       const changes = await workspaces.snapshot(workspace.taskId);
       const { diff } = changes;
       return {
@@ -573,6 +607,35 @@ function buildDevelopmentWorkflow<TOutput>(
 }
 
 const VALIDATE_REF = { id: 'validate', outputSchema: ValidationRunReportSchema } as const;
+const SNAPSHOT_REF = { id: 'snapshot', outputSchema: ChangeSnapshotSchema } as const;
+
+/** Files whose change against the base differs from the previous round's. */
+function changedSince(
+  previous: ChangeSnapshot | undefined,
+  current: WorkingSnapshot,
+): WorkingSnapshot['files'] {
+  const key = (f: {
+    path: string;
+    status: string;
+    additions: number | null;
+    deletions: number | null;
+  }) => `${f.path}\0${f.status}\0${String(f.additions)}\0${String(f.deletions)}`;
+  const before = new Set((previous?.files ?? []).map(key));
+  const paths = new Set(current.files.map((f) => f.path));
+  return [
+    ...current.files.filter((f) => !before.has(key(f))),
+    // Files the correction reverted to the base no longer appear in the diff.
+    ...(previous?.files ?? [])
+      .filter((f) => !paths.has(f.path))
+      .map((f) => ({
+        ...f,
+        status: 'modified' as const,
+        additions: null,
+        deletions: null,
+        binary: false,
+      })),
+  ];
+}
 
 /** The criteria a review is checked against: given ones, else the planner's, else none. */
 function criteriaOf(
@@ -648,7 +711,7 @@ function approvalRequest(ctx: WorkflowContext<FeatureInput>) {
     title: `Approve changes on ${workspace.branch}?`,
     summary: [
       `Requirements: ${ctx.input.title ?? ctx.input.requirements.slice(0, 200)}`,
-      `Changes: ${String(snapshot?.summary.filesChanged ?? 0)} files, +${String(snapshot?.summary.additions ?? 0)}/-${String(snapshot?.summary.deletions ?? 0)}, uncommitted on ${workspace.branch} (base ${workspace.baseCommit.slice(0, 12)})`,
+      `Changes: ${String(snapshot?.summary.filesChanged ?? 0)} files, +${String(snapshot?.summary.additions ?? 0)}/-${String(snapshot?.summary.deletions ?? 0)}, at ${snapshot?.commit.slice(0, 12) ?? '?'} on ${workspace.branch} (base ${workspace.baseCommit.slice(0, 12)})`,
       `Validation: passed (${checks})`,
       `Review: ${review?.verdict ?? '?'}: ${review?.summary ?? ''}`,
       ...(corrections > 0 && review
