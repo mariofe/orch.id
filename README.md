@@ -1,4 +1,4 @@
-# orch.ai
+# orch.id
 
 A reusable orchestration harness that drives external coding agents, initially the
 [Codex CLI](https://github.com/openai/codex) and
@@ -39,6 +39,14 @@ it with Git yourself.
 
 ## Local web dashboard
 
+When developing orch.id, run `npm run dashboard:dev` and open
+[the dev dashboard](http://127.0.0.1:5173/). Vite refreshes frontend edits.
+Backend edits reload after active tasks and approval prompts finish, and the
+browser reconnects. Both listeners bind to loopback. Use `--port` and
+`--api-port` to change the frontend and backend ports, and `--project` or
+`--config` to pass the same options as the regular dashboard. Live logs and
+other in-memory state are cleared on backend reload; saved runs remain available.
+
 From the harness checkout, install dependencies and start the dashboard:
 
 ```sh
@@ -58,7 +66,7 @@ authorization, and memory review as the CLI. Select a workflow or let routing
 choose it, and override the agent or model per role when creating a task.
 For Quick, Fix, or Feature work, select **Edit on a task branch in the project
 folder** to use your current checkout. Start with a clean checkout and keep
-the task branch checked out while the task runs. orch.ai leaves that branch
+the task branch checked out while the task runs. orch.id leaves that branch
 checked out when the task ends. The default uses a separate worktree.
 Press `N` for a new task or `/` to search the queue. Open a task to follow its
 execution path, inspect logs, diffs, validation and review, or act on an
@@ -314,7 +322,7 @@ and code decides what happens next:
 
 ```ts
 import { z } from 'zod';
-import { createContainer, defineWorkflow, END, loadConfig, stepsFor } from 'orch.ai';
+import { createContainer, defineWorkflow, END, loadConfig, stepsFor } from 'orch.id';
 
 const Input = z.object({ task: z.string() });
 const Review = z.object({ approved: z.boolean(), issues: z.array(z.string()) });
@@ -508,7 +516,7 @@ import {
   loadProjectConfig,
   runValidationCommands,
   validationReportOf,
-} from 'orch.ai';
+} from 'orch.id';
 
 const { git, validation, validationTrust } = container;
 const loaded = await loadProjectConfig({ directory: repo, ref: 'main', git });

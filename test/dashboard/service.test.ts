@@ -57,6 +57,11 @@ describe('dashboard task and project integration', () => {
       await vi.waitFor(async () => {
         const detail = await dashboard.detail(task.taskId);
         expect(detail.row).toMatchObject({ workflow: 'architect', status: 'succeeded' });
+        expect(detail.architecture).toMatchObject({
+          accepted: true,
+          proposal: { title: expect.any(String), steps: ['Add tests', 'Refactor'] },
+          critique: { verdict: 'sound' },
+        });
         expect(detail.task?.workspace).toBeNull();
         expect(
           detail.logs.some(({ text }) => text.includes('request explicitly asks for read-only')),
@@ -98,6 +103,7 @@ describe('dashboard task and project integration', () => {
           { timeout: 5000 },
         );
         expect(auth?.commands?.[0]?.id).toBe('unit');
+        expect(dashboard.hasActiveJobs()).toBe(true);
         expect(agent.calls).toHaveLength(0);
         expect(() => {
           dashboard.decide(row.taskId, 'stale-request', 'approve');
@@ -120,7 +126,7 @@ describe('dashboard task and project integration', () => {
           expect((await dashboard.detail(row.taskId)).task?.workspace?.path).toBe(repo.root);
           await expect(
             repo.manager().withProjectCheckout(repo.root, () => Promise.resolve()),
-          ).rejects.toThrow('Another orch.ai operation');
+          ).rejects.toThrow('Another orch.id operation');
         }
         dashboard.decide(row.taskId, final?.id ?? '', 'defer');
         await vi.waitFor(
@@ -145,6 +151,7 @@ describe('dashboard task and project integration', () => {
         await vi.waitFor(
           async () => {
             expect((await dashboard.detail(row.taskId)).row.status).toBe('succeeded');
+            expect(dashboard.hasActiveJobs()).toBe(false);
             expect((await dashboard.overview(project.id)).metrics.passed).toBe(1);
           },
           { timeout: 6000 },

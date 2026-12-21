@@ -191,7 +191,7 @@ export class WorkspaceManager implements WorkspaceLifecycle {
     const leases = new FileLeases(path.join(gitDir, 'orch-ai'));
     const lease = await leases.acquire('checkout').catch((error: unknown) => {
       if (error instanceof StoreError && error.code === 'LEASE_HELD') {
-        throw new WorkspaceError('INVALID_STATE', `Another orch.ai operation is using ${root}`, {
+        throw new WorkspaceError('INVALID_STATE', `Another orch.id operation is using ${root}`, {
           cause: error,
         });
       }
@@ -454,7 +454,7 @@ export class WorkspaceManager implements WorkspaceLifecycle {
     if (workspace.projectCheckout)
       throw new WorkspaceError(
         'INVALID_STATE',
-        'This workspace is the project checkout and cannot be removed by orch.ai',
+        'This workspace is the project checkout and cannot be removed by orch.id',
       );
     if (
       (workspace.status === 'failed' || workspace.status === 'canceled') &&

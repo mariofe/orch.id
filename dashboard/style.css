@@ -876,6 +876,20 @@ td small,
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.architecture-report {
+  margin-bottom: 16px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.architecture-report > :where(p, ul, ol, section) {
+  max-width: 76ch;
+}
+.architecture-report > h3 {
+  margin-top: 24px;
+}
+.architecture-report li + li {
+  margin-top: 5px;
+}
 .capitalize {
   text-transform: capitalize;
 }

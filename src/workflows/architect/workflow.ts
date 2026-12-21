@@ -85,7 +85,10 @@ export function createArchitectWorkflow(options: ArchitectWorkflowOptions = {}) 
     async (ctx: StepContext<ArchitectInput>): Promise<AgentPrompt> => {
       const fieldLimits = [
         `Keep summary non-empty and at most ${ARCHITECT_SUMMARY_MAX} characters.`,
+        `Aim for at most ${Math.floor(ARCHITECT_SUMMARY_MAX * 0.75)} characters in summary. Keep supporting detail in the other fields.`,
       ];
+      if (stage === 'revise')
+        fieldLimits.push('Rewrite and shorten the summary as needed when incorporating feedback.');
       if (stage !== 'critique')
         fieldLimits.push(
           `Keep context non-empty and at most ${ARCHITECT_CONTEXT_MAX} characters. Summarize the current architecture and relevant constraints there. Put supporting detail in decisions, components, risks, and steps.`,

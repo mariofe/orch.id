@@ -104,7 +104,9 @@ export function acceptDashboardRequest(
 export function createDashboardServer(
   service: DashboardService,
   assets: ReadonlyMap<string, Buffer>,
+  options: { originPort?: number } = {},
 ) {
+  let activeRequests = 0;
   const clients = new Set<ServerResponse>();
   const server = createServer((request, response) => {
     void handle(request, response).catch((error: unknown) => {
@@ -150,7 +152,7 @@ export function createDashboardServer(
       !address ||
       typeof address === 'string' ||
       address.address !== HOST ||
-      !acceptDashboardRequest(request, address.port)
+      !acceptDashboardRequest(request, options.originPort ?? address.port)
     ) {
       throw new DashboardError(403, 'Only the local dashboard origin is allowed');
     }
@@ -180,8 +182,13 @@ export function createDashboardServer(
       response.once('close', () => {
         closed.abort();
       });
-      const result = await api(service, request, url, closed.signal);
-      json(response, result.status, result.data);
+      activeRequests++;
+      try {
+        const result = await api(service, request, url, closed.signal);
+        json(response, result.status, result.data);
+      } finally {
+        activeRequests--;
+      }
       return;
     }
     if (method !== 'GET' && method !== 'HEAD') throw new DashboardError(405, 'Method not allowed');
@@ -197,6 +204,7 @@ export function createDashboardServer(
 
   return {
     server,
+    isIdle: () => activeRequests === 0 && !service.hasActiveJobs(),
     async stop() {
       const closed = new Promise<void>((resolve) => {
         server.close(() => {

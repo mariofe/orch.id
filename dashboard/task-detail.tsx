@@ -29,6 +29,7 @@ import {
 import { CostBreakdown, CostRows } from './costs.js';
 import { Handoff } from './handoff.js';
 import { CheckoutBranch } from './checkout.js';
+import { ArchitectureReport } from './architecture-report.js';
 
 const STAGE_NAMES: Record<string, string> = {
   'final-approval': 'Approval',
@@ -199,7 +200,18 @@ export function DetailPage({
           </button>
         ))}
       </div>
-      {tab === 'Overview' && <TaskOverview detail={detail} />}
+      {tab === 'Overview' && (
+        <>
+          {detail.architecture && <ArchitectureReport report={detail.architecture} />}
+          {typeof detail.run?.output === 'string' && (
+            <section className="card content-card">
+              <h2>Run result</h2>
+              <p className="preserve">{detail.run.output}</p>
+            </section>
+          )}
+          <TaskOverview detail={detail} />
+        </>
+      )}
       {tab === 'Activity & output' && <Activity detail={detail} />}
       {tab === 'Git diff' && <DiffView id={id} detail={detail} />}
       {tab === 'Validation' && <ValidationView detail={detail} />}
@@ -383,7 +395,35 @@ function TaskOverview({ detail }: { detail: TaskDetail }) {
         {task?.plan && (
           <details className="record">
             <summary>Implementation plan</summary>
-            <pre tabIndex={0}>{pretty(task.plan)}</pre>
+            <p className="preserve">{task.plan.summary}</p>
+            <p className="preserve">{task.plan.approach}</p>
+            <ol>
+              {task.plan.steps.map((step, index) => (
+                <li key={index}>{step}</li>
+              ))}
+            </ol>
+            <h4>Affected areas</h4>
+            <ul>
+              {task.plan.affectedAreas.map(({ path, change, reason }, index) => (
+                <li key={index}>
+                  <code>{path}</code> · {change}
+                  {reason && ` · ${reason}`}
+                </li>
+              ))}
+            </ul>
+            {task.plan.risks.length > 0 && (
+              <>
+                <h4>Risks</h4>
+                <ul>
+                  {task.plan.risks.map(({ severity, description, mitigation }, index) => (
+                    <li key={index}>
+                      <strong>{severity}</strong> · {description}
+                      {mitigation && ` Mitigation: ${mitigation}`}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
           </details>
         )}
       </section>

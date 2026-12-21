@@ -6,7 +6,7 @@ decision, update the relevant section in the same change.
 
 ## What this project is
 
-`orch.ai` is a reusable orchestration harness. It drives **external coding
+`orch.id` is a reusable orchestration harness. It drives **external coding
 agents** (initially the Codex CLI and the Claude Code CLI) as subprocesses to automate
 software-development workflows (plan → implement → review, etc.) against **arbitrary
 target repositories**. It is not itself an LLM client: it does not call model APIs
@@ -310,6 +310,10 @@ adapter. Keep the CLI and dashboard independent. Reuse `TaskService`,
 `TaskRouter`, workspace, memory and evaluation APIs for orchestration and
 repository operations. SSE signals updates for dashboard jobs. Durable state
 and CLI task visibility come from the shared stores.
+
+`npm run dashboard:dev` runs Vite with React Fast Refresh and proxies the API
+on loopback. Preserve Host and Origin through the proxy. The supervisor may
+reload the backend only when API requests, dashboard tasks and approvals have settled.
 
 Serve the production bundle and API on the same origin. Load the bundle at
 startup so it stays paired with the running API across rebuilds. The process binds only

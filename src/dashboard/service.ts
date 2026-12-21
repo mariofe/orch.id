@@ -26,6 +26,11 @@ import type { WorkflowRunState } from '../persistence/run-store.js';
 import { decodeSession } from '../routing/fallback-provider.js';
 import { TaskRouter } from '../routing/router.js';
 import { loadProjectConfig } from '../validation/project-config.js';
+import {
+  ArchitectResultSchema,
+  ArchitectureProposalSchema,
+  CritiqueSchema,
+} from '../workflows/architect/schemas.js';
 import { ChangeSnapshotSchema } from '../workflows/feature/schemas.js';
 import type { TaskResult, TaskRunHooks } from '../workflows/tasks.js';
 import {
@@ -763,11 +768,13 @@ export class DashboardService {
           ...(run.error && { error: run.error }),
         }
       : null;
+    const architecture = row.workflow === 'architect' && run ? architectureReport(run) : undefined;
     return {
       row: job?.decision ? { ...row, status: 'awaiting-approval' } : row,
       requirements: task?.requirements.text ?? job?.requirements ?? '',
       task: publicTask,
       run: publicRun,
+      ...(architecture && { architecture }),
       logs: job?.logs ?? [],
       archiveCount: task?.archived.length ?? 0,
       stages: run?.definition?.steps ?? [],
@@ -894,6 +901,10 @@ export class DashboardService {
     return buildReport(results, baseline === undefined ? {} : { baseline });
   }
 
+  hasActiveJobs(): boolean {
+    return [...this.#jobs.values()].some((job) => !job.settled);
+  }
+
   async stop(): Promise<void> {
     for (const job of this.#jobs.values()) {
       if (job.settled) continue;
@@ -930,6 +941,18 @@ function metrics(runs: readonly WorkflowRunState[], byProvider: AgentMetrics[]):
 function withProject(entry: DirectoryEntry, roots: ReadonlyMap<string, string>): DirectoryEntry {
   const projectId = roots.get(entry.path);
   return projectId ? { ...entry, projectId } : entry;
+}
+
+function architectureReport(run: WorkflowRunState): TaskDetail['architecture'] {
+  const result = ArchitectResultSchema.safeParse(run.output).data;
+  if (result)
+    return { proposal: result.proposal, critique: result.critique, accepted: result.accepted };
+  const proposal = ArchitectureProposalSchema.safeParse(
+    run.outputs['revise'] ?? run.outputs['propose'],
+  ).data;
+  if (!proposal) return undefined;
+  const critique = CritiqueSchema.safeParse(run.outputs['critique']).data;
+  return { proposal, critique: critique ?? null, accepted: null };
 }
 
 function rethrowDirectoryError(error: unknown): never {

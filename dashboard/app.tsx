@@ -165,7 +165,7 @@ export function App() {
           <img className="brand-mark" src="/favicon.svg" width={42} height={42} alt="" />
           <span>
             <strong>
-              orch<span>.ai</span>
+              orch<span>.id</span>
             </strong>
             <small>Agent orchestration</small>
           </span>

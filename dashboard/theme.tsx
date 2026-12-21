@@ -3,12 +3,13 @@ import { useState } from 'react';
 import { Icon } from './ui.js';
 
 type Theme = 'system' | 'light' | 'dark';
-const KEY = 'orch.ai:theme';
+const KEY = 'orch.id:theme';
 
 export function loadTheme(): Theme {
   try {
     const saved =
       window.localStorage.getItem(KEY) ??
+      window.localStorage.getItem('orch.ai:theme') ??
       window.localStorage.getItem('orca.ai:theme') ??
       window.localStorage.getItem('orcha:theme');
     if (saved === 'dark' || saved === 'light') return saved;
