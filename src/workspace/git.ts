@@ -77,7 +77,32 @@ export class GitClient {
     return this.#run(args, options);
   }
 
-  /** The only switch operation available to the workspace manager. */
+  /**
+   * Switches the working tree at `cwd` to an existing local branch, for a person who
+   * asked for it. Never forced: Git refuses rather than overwrite local changes or
+   * untracked files. Hooks are disabled, so no repository code runs. Callers check
+   * that the branch exists under `refs/heads/` first.
+   */
+  async switchToBranch(cwd: string, branch: string): Promise<void> {
+    if (branch.startsWith('-')) {
+      throw new GitError('GIT_FORBIDDEN', 'Branch names cannot start with "-"', { args: [branch] });
+    }
+    await this.#run(
+      [
+        '-c',
+        `core.hooksPath=${devNull}`,
+        'switch',
+        '--no-guess',
+        '--no-overwrite-ignore',
+        '--no-recurse-submodules',
+        '--',
+        branch,
+      ],
+      { cwd },
+    );
+  }
+
+  /** The only switch operations available to the workspace manager: this one and `switchToBranch`. */
   async switchToNewBranch(cwd: string, branch: string, baseCommit: string): Promise<void> {
     await this.#run(
       [

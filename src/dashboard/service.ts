@@ -68,7 +68,11 @@ import type {
   ModelSettings,
   Overview,
   Project,
+  ProjectBranches,
   ProjectCheckout,
+  QuickEditConversation,
+  QuickEditStart,
+  QuickEditTurn,
   TaskDetail,
   TaskDiff,
   TaskHandoff,
@@ -108,6 +112,19 @@ interface Job {
   result?: TaskResult;
 }
 
+interface QuickEditJob {
+  id: string;
+  projectId: string;
+  providerId: string;
+  model: string | null;
+  /** The provider session to continue; set only after a successful turn. */
+  sessionId: string | undefined;
+  running: boolean;
+  turns: QuickEditTurn[];
+  controller: AbortController;
+  execution?: Promise<void>;
+}
+
 export class DashboardService {
   readonly #projects: FileRecordStore<Project>;
   readonly #memoryProposals = new Map<
@@ -115,6 +132,7 @@ export class DashboardService {
     { projectId: string; update: MemoryUpdate; preview: MemoryPreview }
   >();
   readonly #jobs = new Map<string, Job>();
+  readonly #edits = new Map<string, QuickEditJob>();
   readonly #listeners = new Set<(taskId: string | null) => void>();
   readonly #sanitize = new ContextSanitizer();
   readonly #userHome: string;
@@ -1117,8 +1135,182 @@ export class DashboardService {
     return buildReport(results, baseline === undefined ? {} : { baseline });
   }
 
+  /** Local branches of the project, and whether its checkout can switch now. */
+  async branches(id: string): Promise<ProjectBranches> {
+    const project = await this.project(id);
+    const [checkout, branches, info] = await Promise.all([
+      this.checkout(id),
+      this.container.workspaces.listBranches(project.root),
+      this.container.workspaces.detect(project.root),
+    ]);
+    const { staged, unstaged, conflicted } = info.status;
+    return {
+      checkout,
+      branches: branches.map((branch) => ({ ...branch })),
+      changedFiles: new Set([...staged, ...unstaged, ...conflicted]).size,
+      operation: info.operationInProgress ?? null,
+    };
+  }
+
+  /**
+   * Checks out an existing local branch in the project's own checkout, because the
+   * person asked for it. Refused with uncommitted changes, during a Git operation, or
+   * while a task or quick edit uses the checkout (`WorkspaceManager.switchBranch`).
+   */
+  async switchBranch(id: string, branch: string): Promise<ProjectCheckout> {
+    const project = await this.project(id);
+    await this.container.workspaces.switchBranch(project.root, branch);
+    this.#notify();
+    return this.checkout(id);
+  }
+
+  /**
+   * Runs one quick edit: a single agent call in the project's checkout on its current
+   * branch. A `conversationId` continues an earlier conversation's agent session.
+   */
+  async startQuickEdit(input: QuickEditStart): Promise<QuickEditConversation> {
+    const project = await this.project(input.projectId);
+    const provider = this.container.agents.find(input.providerId);
+    if (!provider) throw new DashboardError(404, `Unknown agent "${input.providerId}"`);
+    let model: string | null;
+    try {
+      model = parseModelName(input.model ?? '');
+    } catch (error) {
+      if (error instanceof ModelConfigError) throw new DashboardError(error.status, error.message);
+      throw error;
+    }
+    const allowed = provider.capabilities.models;
+    if (model !== null && allowed && !allowed.includes(model))
+      throw new DashboardError(400, `${provider.displayName} doesn't offer ${model}`);
+    let edit = input.conversationId ? this.#edits.get(input.conversationId) : undefined;
+    if (input.conversationId && !edit)
+      throw new DashboardError(404, 'This conversation has ended; start a new one');
+    if (edit && (edit.projectId !== project.id || edit.providerId !== provider.id))
+      throw new DashboardError(409, 'Start a new conversation to use another project or agent');
+    if (edit?.running) throw new DashboardError(409, 'Wait for the current edit to finish');
+    if (!edit) {
+      edit = {
+        id: randomUUID(),
+        projectId: project.id,
+        providerId: provider.id,
+        model,
+        sessionId: undefined,
+        running: false,
+        turns: [],
+        controller: new AbortController(),
+      };
+      this.#edits.set(edit.id, edit);
+      for (const id of [...this.#edits.keys()].slice(0, Math.max(0, this.#edits.size - 20))) {
+        if (this.#edits.get(id)?.running === false) this.#edits.delete(id);
+      }
+    }
+    const conversation = edit;
+    const turn: QuickEditTurn = {
+      id: conversation.turns.length + 1,
+      prompt: this.safeText(input.prompt),
+      status: 'running',
+      startedAt: new Date().toISOString(),
+      finishedAt: null,
+      branch: null,
+      logs: [],
+      output: '',
+      error: null,
+      changes: null,
+      costUsd: null,
+      durationMs: null,
+    };
+    conversation.turns.push(turn);
+    conversation.running = true;
+    conversation.controller = new AbortController();
+    const signal = conversation.controller.signal;
+    let nextLine = 0;
+    const line = (source: string, text: string, level: LogLine['level']) => {
+      const sanitized = stripVTControlCharacters(this.safeText(text));
+      turn.logs.push({
+        id: ++nextLine,
+        time: new Date().toISOString(),
+        step: 'edit',
+        source,
+        level,
+        text:
+          sanitized.length > MAX_LOG_CHARS
+            ? `${sanitized.slice(0, MAX_LOG_CHARS)}\n… truncated`
+            : sanitized,
+      });
+      if (turn.logs.length > MAX_LOG_LINES) turn.logs.shift();
+      this.#notify();
+    };
+    conversation.execution = (async () => {
+      try {
+        const result = await this.container.quickEdits.run({
+          repository: project.root,
+          providerId: provider.id,
+          model: conversation.model ?? undefined,
+          prompt: input.prompt,
+          sessionId: conversation.sessionId,
+          signal,
+          onEvent: (event) => {
+            if (event.type === 'text') line(event.providerId, event.text, 'output');
+            if (event.type === 'tool-call')
+              line(event.providerId, `Tool: ${event.toolName}`, 'tool');
+            if (event.type === 'diagnostic')
+              line(event.providerId, event.message, event.level === 'warn' ? 'warn' : 'info');
+          },
+        });
+        const { response } = result;
+        turn.status = response.status;
+        turn.branch = result.branch ?? null;
+        turn.output = this.safeText(response.output);
+        turn.durationMs = response.durationMs;
+        turn.costUsd = response.usage?.costUsd ?? null;
+        turn.changes =
+          result.changes?.map(({ path: file, previousPath, status }) => ({
+            path: file,
+            status,
+            ...(previousPath !== undefined && { previousPath }),
+          })) ?? null;
+        if (response.status !== 'succeeded') turn.error = this.safeText(response.error.message);
+        // A failed call may still have opened a session; only a success continues one.
+        if (response.status === 'succeeded' && response.sessionId)
+          conversation.sessionId = response.sessionId;
+      } catch (error) {
+        turn.status = signal.aborted ? 'canceled' : 'failed';
+        turn.error = this.safeText(error instanceof Error ? error.message : String(error));
+      } finally {
+        turn.finishedAt = new Date().toISOString();
+        conversation.running = false;
+        this.#notify();
+      }
+    })();
+    this.#notify();
+    return this.quickEdit(conversation.id);
+  }
+
+  quickEdit(id: string): QuickEditConversation {
+    const edit = this.#edits.get(id);
+    if (!edit) throw new DashboardError(404, 'This conversation has ended; start a new one');
+    return {
+      id: edit.id,
+      projectId: edit.projectId,
+      providerId: edit.providerId,
+      model: edit.model,
+      continues: edit.sessionId !== undefined,
+      running: edit.running,
+      turns: edit.turns.map((turn) => ({ ...turn, logs: [...turn.logs] })),
+    };
+  }
+
+  cancelQuickEdit(id: string): void {
+    const edit = this.#edits.get(id);
+    if (!edit) throw new DashboardError(404, 'This conversation has ended; start a new one');
+    if (edit.running) edit.controller.abort(new Error('Canceled from dashboard'));
+  }
+
   hasActiveJobs(): boolean {
-    return [...this.#jobs.values()].some((job) => !job.settled);
+    return (
+      [...this.#jobs.values()].some((job) => !job.settled) ||
+      [...this.#edits.values()].some((edit) => edit.running)
+    );
   }
 
   async stop(): Promise<void> {
@@ -1127,9 +1319,12 @@ export class DashboardService {
       if (job.decision?.request.kind === 'workflow') job.decision.answer('defer');
       else job.controller.abort(new Error('Dashboard is shutting down'));
     }
-    await Promise.allSettled(
-      [...this.#jobs.values()].flatMap(({ execution }) => (execution ? [execution] : [])),
-    );
+    for (const edit of this.#edits.values())
+      if (edit.running) edit.controller.abort(new Error('Dashboard is shutting down'));
+    await Promise.allSettled([
+      ...[...this.#jobs.values()].flatMap(({ execution }) => (execution ? [execution] : [])),
+      ...[...this.#edits.values()].flatMap(({ execution }) => (execution ? [execution] : [])),
+    ]);
   }
 }
 

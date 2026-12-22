@@ -133,10 +133,24 @@ workflow, agents, models and base commit; the original task and its branch stay.
 If setup failed before a checkpoint, Retry uses the original form settings while
 the failed task is still in the dashboard. A Git base of `HEAD` is resolved again.
 The branch your project checkout is on is shown next to the project name and on
-each task, highlighted when it is detached or a task branch.
+each task, highlighted when it is detached or a task branch. Click it to check out
+another local branch. The switch is refused while files have uncommitted changes
+(commit or stash them yourself first), during a merge or rebase, or while a task or
+quick edit is working in that checkout. Branches a task worktree has checked out
+are listed but can't be picked. Git hooks don't run on the switch.
+
+**Quick edit** is a terminal-style prompt for small changes without starting a
+task. Pick the project, the agent and optionally a model, type what you want and
+press Enter. The agent edits the files in your project folder on the branch you
+have checked out: no task branch, no validation, no review, no commit, so the
+changes show up in your IDE as uncommitted edits. Follow-up requests continue the
+same agent session; **New conversation** starts fresh. Each request is one agent
+call, and the files it changed are listed under its output. Use a task when you
+want validation and review.
+
 The **Git diff** tab shows the task's branch, worktree and commit count, with
 commands to copy for opening the worktree, reviewing, merging and pushing. You
-run them yourself: the dashboard never pulls, pushes or switches branches.
+run them yourself: the dashboard never pulls or pushes.
 Live browser-run log lines are held by the dashboard process. Saved outputs
 and attempt history come from the harness store, including runs started by
 the CLI. Benchmarks compares saved results under `$HARNESS_HOME/benchmarks`

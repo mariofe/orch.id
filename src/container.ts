@@ -46,6 +46,7 @@ import {
   FileCancellationRequests,
   InMemoryCancellationRequests,
 } from './persistence/cancellation.js';
+import { QuickEditService } from './workflows/edit/quick-edit.js';
 import { TaskService } from './workflows/tasks.js';
 import { WorkspaceManager } from './workspace/manager.js';
 import { ProviderAvailability } from './routing/availability.js';
@@ -72,6 +73,8 @@ export interface Container {
   readonly home: string;
   /** Start, resume, cancel, list and inspect tasks. */
   readonly taskService: TaskService;
+  /** One agent call on a repository's checked-out branch, outside any task. */
+  readonly quickEdits: QuickEditService;
   readonly logger: Logger;
   readonly processRunner: ProcessRunner;
   readonly agents: AgentRegistry;
@@ -264,6 +267,8 @@ export function createContainer(
     createContextBuilder,
   });
 
+  const quickEdits = new QuickEditService({ agents, workspaces, git, logger });
+
   const setProviderModel = (providerId: ConfiguredProviderId, model: string | null): void => {
     const providerConfig: { model?: string | undefined } = config.providers[providerId];
     if (model === null) delete providerConfig.model;
@@ -286,6 +291,7 @@ export function createContainer(
     modelOptions,
     home,
     taskService,
+    quickEdits,
     logger,
     processRunner,
     agents,

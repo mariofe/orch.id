@@ -200,3 +200,60 @@ export interface TaskDiff {
   diff: string;
   truncated: boolean;
 }
+
+/** A local branch of a project, for the branch switcher. */
+export interface ProjectBranch {
+  name: string;
+  commit: string;
+  committedAt: string | null;
+  current: boolean;
+  /** Checked out in a task's worktree, so Git won't switch to it in the project. */
+  checkedOutElsewhere: boolean;
+  isTask: boolean;
+}
+
+export interface ProjectBranches {
+  checkout: ProjectCheckout;
+  branches: ProjectBranch[];
+  /** Staged, modified or conflicted files; switching is refused while there are any. */
+  changedFiles: number;
+  operation: string | null;
+}
+
+export interface QuickEditStart {
+  projectId: string;
+  providerId: string;
+  /** Null or absent: the provider's default model. */
+  model?: string | null | undefined;
+  prompt: string;
+  /** Continue this quick-edit conversation (same project and agent). */
+  conversationId?: string | undefined;
+}
+
+export interface QuickEditTurn {
+  id: number;
+  prompt: string;
+  status: 'running' | 'succeeded' | 'failed' | 'timed-out' | 'canceled';
+  startedAt: string;
+  finishedAt: string | null;
+  /** Branch checked out when the edit ran. */
+  branch: string | null;
+  logs: LogLine[];
+  output: string;
+  error: string | null;
+  /** Files the edit changed, or null when Git couldn't tell. */
+  changes: { path: string; previousPath?: string | undefined; status: string }[] | null;
+  costUsd: number | null;
+  durationMs: number | null;
+}
+
+export interface QuickEditConversation {
+  id: string;
+  projectId: string;
+  providerId: string;
+  model: string | null;
+  /** The agent kept a session, so the next request continues the conversation. */
+  continues: boolean;
+  running: boolean;
+  turns: QuickEditTurn[];
+}

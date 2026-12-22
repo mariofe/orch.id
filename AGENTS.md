@@ -82,6 +82,7 @@ src/
                     workflow.ts (one builder; feature, fix and quick variants), run.ts
                     (runDevelopmentWorkflow, resume), task-state.ts, context.ts
     review/         Read-only review of existing changes (snapshot → reviewer)
+    edit/           QuickEditService: one agent call on the checked-out branch, no task
     architect/      Proposal → critique, optional revisions (read-only), Markdown output
     tasks.ts        TaskService: the library API behind the CLI (start, review, architect,
                     init, resume, cancel, list, find, diff, project checks)
@@ -326,8 +327,18 @@ names only, never file contents. It searches the user's home folder breadth-firs
 with depth, directory, time and result limits. It skips hidden, dependency and media
 folders, follows no symbolic links, and never descends into a repository.
 The task hand-off (`src/dashboard/handoff.ts`) reads local Git state only and shows
-commands for the person to copy. The dashboard never runs pull, fetch, push or
-checkout, and never contacts a remote.
+commands for the person to copy. The dashboard never runs pull, fetch or push, and
+never contacts a remote. Its one checkout is the branch switcher, when the person
+picks a branch: `WorkspaceManager.switchBranch` switches the project's own checkout to
+an existing local branch, never forced, with hooks disabled, under the checkout
+lease, and refuses with staged, modified or conflicted files or a Git operation in
+progress. Never add a forced switch, a stash or a discard to it.
+Quick edits (`src/workflows/edit/quick-edit.ts`, `QuickEditService`) are one
+write-mode `executeAgent` call with the agent the person chose, in the project's own
+checkout on its current branch, under the checkout lease: no task, branch, validation
+or commit, and no provider fallback. They exist only for requests a person types;
+never start one from agent output or a workflow. Follow-ups continue the session of
+the last successful turn, kept in dashboard memory.
 `npm run dashboard` starts the local server.
 
 ### 7. Output conventions
@@ -444,8 +455,9 @@ Rules. Keep them when changing this module:
   Leave the branch checked out when the run stops. Never remove the project
   checkout. The generic `GitClient` runner still refuses switch, checkout, stash,
   reset, restore, clean, push, rebase, gc, prune and filter-branch. The dedicated
-  switch method creates a fresh branch with hooks disabled and protects ignored
-  files. Isolated runs warn about uncommitted changes they will leave behind.
+  switch methods (`switchToNewBranch` for tasks, `switchToBranch` for the
+  dashboard's branch switcher) run with hooks disabled, are never forced and
+  protect ignored files. Isolated runs warn about uncommitted changes they will leave behind.
 - **Explicit base.** `create` takes a base commit-ish, resolves it to a SHA once and
   records both. Option-like refs (`-…`) are rejected.
 - **Approval.** `remove` of a workspace with uncommitted changes, untracked files or

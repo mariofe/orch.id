@@ -11,6 +11,7 @@ import type {
 import { BenchmarksPage, UsagePage } from './insights.js';
 import { ModelPills, ModelWarning } from './models.js';
 import { AddProject, MemoryPage, ProjectsPage } from './project-pages.js';
+import { QuickEditPage } from './quick-edit.js';
 import { DetailPage } from './task-detail.js';
 import { ThemeControl } from './theme.js';
 import { NewTask, TasksPage } from './tasks.js';
@@ -18,6 +19,7 @@ import { Icon, Notice, type IconName, useResource } from './ui.js';
 
 const NAVIGATION = [
   { id: 'tasks', label: 'Tasks', icon: 'tasks' },
+  { id: 'edit', label: 'Quick edit', icon: 'terminal' },
   { id: 'projects', label: 'Projects', icon: 'folder' },
   { id: 'memory', label: 'Project memory', icon: 'memory' },
   { id: 'benchmarks', label: 'Benchmarks', icon: 'bench' },
@@ -313,6 +315,19 @@ export function App() {
                 }}
               />
             ))}
+          {route.page === 'edit' && (
+            <QuickEditPage
+              projects={projects}
+              project={currentProject}
+              select={setScope}
+              overview={data}
+              models={models}
+              revision={revision}
+              addProject={() => {
+                setAdd(true);
+              }}
+            />
+          )}
           {route.page === 'projects' && (
             <ProjectsPage
               projects={projects}

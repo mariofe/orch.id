@@ -41,6 +41,7 @@ export * from './workspace/manager.js';
 export * from './workspace/repository.js';
 export * from './validation/index.js';
 export * from './workflows/feature/index.js';
+export * from './workflows/edit/quick-edit.js';
 export * from './memory/index.js';
 export * from './persistence/cancellation.js';
 export * from './evaluation/index.js';

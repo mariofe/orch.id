@@ -38,6 +38,13 @@ const MemoryEdit = z.strictObject({
       'Use the dedicated project configuration action',
     ),
 });
+const QuickEditCreate = z.strictObject({
+  projectId: z.string().max(100),
+  providerId: z.string().max(100),
+  model: z.string().max(200).nullable().optional(),
+  prompt: z.string().trim().min(1).max(60_000),
+  conversationId: z.uuid().optional(),
+});
 const Approval = z.strictObject({
   requestId: z.uuid(),
   decision: z.enum(['approve', 'reject', 'defer']),
@@ -293,6 +300,13 @@ async function api(
       return ok(await service.proposeMemory(id, MemoryEdit.parse(await body(request))));
     }
     if (id && action === 'checkout' && method === 'GET') return ok(await service.checkout(id));
+    if (id && action === 'checkout' && method === 'POST') {
+      const { branch } = z
+        .strictObject({ branch: z.string().min(1).max(250) })
+        .parse(await body(request));
+      return ok(await service.switchBranch(id, branch));
+    }
+    if (id && action === 'branches' && method === 'GET') return ok(await service.branches(id));
     if (id && action === 'config-preview' && method === 'POST')
       return ok(await service.proposeProjectConfig(id));
     if (id && action === 'memory-apply' && method === 'POST') {
@@ -317,6 +331,15 @@ async function api(
       const input = Approval.parse(await body(request));
       service.decide(id, input.requestId, input.decision);
       return ok({ recorded: true });
+    }
+  }
+  if (resource === 'edits') {
+    if (id === undefined && method === 'POST')
+      return ok(await service.startQuickEdit(QuickEditCreate.parse(await body(request))), 202);
+    if (id && action === undefined && method === 'GET') return ok(service.quickEdit(id));
+    if (id && action === 'cancel' && method === 'POST') {
+      service.cancelQuickEdit(id);
+      return ok({ requested: true }, 202);
     }
   }
   if (resource === 'benchmarks' && action === undefined && method === 'GET') {

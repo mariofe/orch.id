@@ -1504,7 +1504,8 @@ meter::-webkit-meter-optimum-value {
 .form textarea,
 .form select,
 .comparison-controls select,
-.action-group select {
+.action-group select,
+.quick-edit-bar select {
   border: 1px solid var(--control-line);
   border-radius: 6px;
   background: var(--surface);
@@ -2206,4 +2207,213 @@ button.model-pill:hover {
   .model-pill .model-provider {
     display: none;
   }
+}
+
+/* Branch switcher on the checkout pill. */
+.branch-switcher {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+}
+button.checkout-branch {
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 630;
+}
+button.checkout-branch:hover {
+  border-color: var(--accent);
+}
+.branch-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  width: min(380px, 80vw);
+  max-height: 360px;
+  overflow: auto;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 12px 30px #0000002e;
+}
+.branch-menu-head {
+  padding: 4px 8px 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 650;
+}
+.branch-menu-note {
+  margin: 2px 6px 6px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--amber-tint);
+  color: var(--amber-ink);
+  font-size: 12px;
+}
+.branch-menu-note.error {
+  background: var(--red-tint);
+  color: var(--red);
+}
+.branch-menu ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.branch-menu li button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: inherit;
+  text-align: left;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.branch-menu li button:hover:not(:disabled) {
+  background: var(--hover);
+}
+.branch-menu li button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.branch-menu li button[aria-selected='true'] {
+  opacity: 1;
+  color: var(--accent-text);
+}
+.branch-menu li code {
+  overflow-wrap: anywhere;
+}
+.branch-menu li small {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+}
+.branch-menu .spacer {
+  width: 13px;
+  flex: none;
+}
+
+/* Quick edit: a terminal-style prompt for one agent call on the current branch. */
+.quick-edit {
+  display: flex;
+  flex-direction: column;
+  overflow: visible;
+}
+.quick-edit-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 14px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.quick-edit-bar label {
+  display: grid;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--muted);
+}
+.quick-edit-bar select {
+  min-width: 160px;
+  max-width: 280px;
+}
+.quick-edit-bar .branch-switcher {
+  align-self: center;
+  margin-bottom: 2px;
+}
+.quick-edit-bar > .button {
+  margin-left: auto;
+}
+.terminal.quick-edit-screen {
+  min-height: 320px;
+  max-height: 62vh;
+  border-radius: 0;
+  font: 12px/1.6 var(--mono);
+}
+.quick-edit-turn {
+  padding: 8px 0 10px;
+  border-bottom: 1px solid #ffffff12;
+}
+.quick-edit-prompt {
+  display: flex;
+  gap: 8px;
+  color: #fff;
+  font-weight: 650;
+}
+.quick-edit-prompt span {
+  color: #8f8cf5;
+}
+.quick-edit-turn pre {
+  margin: 0;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.quick-edit-line {
+  padding-left: 16px;
+}
+.quick-edit-line.tool,
+.quick-edit-line.info {
+  color: #9fa5c6;
+}
+.quick-edit-line.warn {
+  color: #ffc98c;
+}
+.quick-edit-changes {
+  list-style: none;
+  margin: 6px 0 0;
+  padding-left: 16px;
+  color: #b9f0d8;
+}
+.quick-edit-changes span {
+  display: inline-block;
+  min-width: 70px;
+  color: #8fd3b5;
+}
+.quick-edit-status {
+  margin-top: 4px;
+  padding-left: 16px;
+  color: #8a90b0;
+  font-size: 11px;
+}
+.quick-edit-turn.failed .quick-edit-status,
+.quick-edit-turn.timed-out .quick-edit-status {
+  color: #ffa1aa;
+}
+.quick-edit-input {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  background: #161a29;
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+.quick-edit-input .prompt-sign {
+  color: #8f8cf5;
+  font: 700 15px/36px var(--mono);
+}
+.quick-edit-input textarea {
+  flex: 1;
+  min-height: 36px;
+  resize: none;
+  border: 0;
+  background: transparent;
+  color: #eef0fb;
+  font: 13px/1.6 var(--mono);
+  padding: 7px 0;
+  outline: none;
+}
+.quick-edit-input textarea::placeholder {
+  color: #7d83a3;
+}
+.quick-edit > .notice {
+  margin: 10px 14px;
 }

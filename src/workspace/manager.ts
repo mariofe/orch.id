@@ -138,6 +138,18 @@ export interface MergeResult {
   readonly workspace: WorkspaceRecord;
 }
 
+export interface LocalBranch {
+  readonly name: string;
+  readonly commit: string;
+  readonly committedAt: string | null;
+  /** Checked out in the repository's own checkout. */
+  readonly current: boolean;
+  /** Checked out in another worktree, so it can't be switched to here. */
+  readonly checkedOutElsewhere: boolean;
+  /** Created for a task (`isTaskBranch`). */
+  readonly isTask: boolean;
+}
+
 export interface WorkspaceManagerOptions {
   readonly git: GitClient;
   /** Absolute directory for worktrees and their metadata; outside any repository. */
@@ -227,6 +239,89 @@ export class WorkspaceManager implements WorkspaceLifecycle {
     if (this.branchPrefix !== undefined && branch.startsWith(this.branchPrefix)) return true;
     const records = await this.list({ repository: root, includeRemoved: true });
     return records.some((record) => record.branch === branch);
+  }
+
+  /**
+   * Runs `work` in the repository's own checkout while holding the same lease a
+   * project-checkout task holds, so a task, a quick edit and a branch switch never
+   * overlap there. Refuses (`INVALID_STATE`) while another holder is live.
+   */
+  async withRepositoryLease<T>(
+    repository: string,
+    work: (info: RepositoryInfo) => Promise<T>,
+  ): Promise<T> {
+    const { root } = await this.detect(repository);
+    return this.#withCheckoutLease(root, async () => work(await this.detect(root)));
+  }
+
+  /** Local branches of the repository, most recently committed first. Read-only. */
+  async listBranches(repository: string): Promise<LocalBranch[]> {
+    const info = await this.detect(repository);
+    const raw = await this.#git.output(
+      [
+        'for-each-ref',
+        '--sort=-committerdate',
+        '--format=%(refname:short)%00%(objectname:short)%00%(committerdate:iso-strict)%00%(worktreepath)',
+        'refs/heads/',
+      ],
+      info.root,
+    );
+    const taskBranches = new Set(
+      (await this.list({ repository: info.root, includeRemoved: true })).map((r) => r.branch),
+    );
+    const branches: LocalBranch[] = [];
+    for (const line of raw.split('\n')) {
+      if (line === '') continue;
+      const [name = '', commit = '', date = '', worktree = ''] = line.split('\0');
+      branches.push({
+        name,
+        commit,
+        committedAt: date === '' ? null : date,
+        current: name === info.branch,
+        // Checked out in another worktree: Git won't switch to it here.
+        checkedOutElsewhere: worktree !== '' && path.resolve(worktree) !== info.root,
+        isTask:
+          taskBranches.has(name) ||
+          (this.branchPrefix !== undefined && name.startsWith(this.branchPrefix)),
+      });
+    }
+    return branches;
+  }
+
+  /**
+   * Switches the repository's own checkout to an existing local branch, for a person
+   * who asked for it. Refuses with tracked changes (staged, modified or conflicted),
+   * during a Git operation, or while a task or quick edit holds the checkout. Git
+   * itself refuses to overwrite untracked files. Hooks don't run.
+   */
+  async switchBranch(repository: string, branch: string): Promise<RepositoryInfo> {
+    return this.withRepositoryLease(repository, async (info) => {
+      if (branch.startsWith('-') || branch.trim() !== branch || branch === '') {
+        throw new WorkspaceError('INVALID_STATE', `Invalid branch name "${branch}"`);
+      }
+      const exists = await this.#git.succeeds(
+        ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`],
+        info.root,
+      );
+      if (!exists) throw new WorkspaceError('NOT_FOUND', `There is no local branch "${branch}"`);
+      if (info.branch === branch) return info;
+      if (info.operationInProgress) {
+        throw new WorkspaceError(
+          'INVALID_STATE',
+          `Finish the ${info.operationInProgress} in ${info.root} before switching branches.`,
+        );
+      }
+      const { staged, unstaged, conflicted } = info.status;
+      const changed = new Set([...staged, ...unstaged, ...conflicted]).size;
+      if (changed > 0) {
+        throw new WorkspaceError(
+          'UNCOMMITTED_CHANGES',
+          `${info.root} has uncommitted changes in ${String(changed)} file${changed === 1 ? '' : 's'}. Commit or stash them yourself, then switch.`,
+        );
+      }
+      await this.#git.switchToBranch(info.root, branch);
+      return this.detect(info.root);
+    });
   }
 
   async #withCheckoutLease<T>(root: string, work: () => Promise<T>): Promise<T> {
