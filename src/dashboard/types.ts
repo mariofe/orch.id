@@ -125,8 +125,16 @@ export interface ModelSettings {
   error: string | null;
   /** The file sets other models than the running dashboard uses. */
   restartNeeded: boolean;
-  /** Each provider's default model; null = the CLI's own default. */
-  providers: { id: string; name: string; model: string | null }[];
+  /**
+   * Each provider's default model (null = the CLI's own default) and the models
+   * offered for it (Claude Code's names; Codex's list from its own cache).
+   */
+  providers: {
+    id: string;
+    name: string;
+    model: string | null;
+    options: { value: string; label: string; description: string }[];
+  }[];
   /** Models set for a role (`workflows.defaults` or one workflow). */
   roleModels: { scope: string; role: string; model: string }[];
   /** Problems worth a warning: no file, or a provider without a model. */

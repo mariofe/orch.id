@@ -265,7 +265,7 @@ export function App() {
             )}
           </div>
           <div className="topbar-tools">
-            <ModelPills settings={models} />
+            <ModelPills settings={models} onChanged={refresh} />
             <ThemeControl />
             <div
               className="connection"
@@ -284,7 +284,7 @@ export function App() {
           {overview?.error && overview.error !== 'Project not found' && (
             <Notice>{overview.error}</Notice>
           )}
-          <ModelWarning settings={models} />
+          <ModelWarning settings={models} onChanged={refresh} />
           {route.page === 'tasks' &&
             (route.taskId ? (
               <DetailPage

@@ -1,0 +1,113 @@
+import { mkdir, readFile } from 'node:fs/promises';
+import path from 'node:path';
+
+import { HarnessConfigSchema } from '../config/config.js';
+import { ModelNameSchema } from '../config/settings.js';
+import { HarnessError } from '../core/errors.js';
+import { writeFileAtomic } from '../persistence/atomic-file.js';
+
+export class ModelConfigError extends HarnessError {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super('MODEL_CONFIG', message);
+  }
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** A model name the config accepts, or null for "the CLI's default". */
+export function parseModelName(input: unknown): string | null {
+  if (input === null) return null;
+  if (typeof input !== 'string') throw new ModelConfigError(400, 'The model must be a string');
+  const trimmed = input.trim();
+  if (trimmed === '') return null;
+  const parsed = ModelNameSchema.safeParse(trimmed);
+  if (!parsed.success) {
+    throw new ModelConfigError(
+      400,
+      `"${trimmed}" is not a valid model name: ${parsed.error.issues[0]?.message ?? 'invalid'}`,
+    );
+  }
+  return parsed.data;
+}
+
+/**
+ * Sets `providers.<id>.model` in a config file (null removes it), keeping every
+ * other key as written. Refuses a file that isn't valid JSON instead of replacing
+ * it, and writes only a result the config schema accepts. Atomic, mode 0600.
+ */
+export async function writeProviderModel(
+  file: string,
+  providerId: string,
+  model: string | null,
+): Promise<void> {
+  let raw: Record<string, unknown> = {};
+  const text = await readFile(file, 'utf8').catch((error: unknown) => {
+    if (isObject(error) && error['code'] === 'ENOENT') return undefined;
+    throw error;
+  });
+  if (text !== undefined && text.trim() !== '') {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new ModelConfigError(
+        409,
+        `${file} is not valid JSON. Fix it by hand first; it was left unchanged.`,
+      );
+    }
+    if (!isObject(parsed)) {
+      throw new ModelConfigError(409, `${file} must contain a JSON object; it was left unchanged.`);
+    }
+    raw = parsed;
+  }
+  // Keys keep their order, so the file reads as before apart from the model.
+  const withModel = (value: unknown): Record<string, unknown> => {
+    const settings = isObject(value) ? value : {};
+    const kept = Object.entries(settings).filter(([key]) => key !== 'model');
+    if (model === null) return Object.fromEntries(kept);
+    return 'model' in settings
+      ? Object.fromEntries(Object.entries(settings).map(([k, v]) => [k, k === 'model' ? model : v]))
+      : { ...settings, model };
+  };
+  const current = isObject(raw['providers']) ? raw['providers'] : {};
+  const entries = Object.entries(current).map(([id, value]): [string, unknown] =>
+    id === providerId ? [id, withModel(value)] : [id, value],
+  );
+  if (!(providerId in current)) entries.push([providerId, withModel(undefined)]);
+  const providers = Object.fromEntries(
+    entries.filter(([, value]) => !isObject(value) || Object.keys(value).length > 0),
+  );
+  const next: Record<string, unknown> = { ...raw, providers };
+  if (Object.keys(providers).length === 0) delete next['providers'];
+
+  const valid = HarnessConfigSchema.safeParse(next);
+  if (!valid.success) {
+    const issue = valid.error.issues[0];
+    throw new ModelConfigError(
+      409,
+      `${file} would not be a valid config (${issue?.path.join('.') ?? ''}: ${issue?.message ?? 'invalid'}); it was left unchanged.`,
+    );
+  }
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFileAtomic(file, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+}
+
+/**
+ * The command that shows `file` in the system file manager (its folder when the
+ * file doesn't exist). Fixed executables, no shell; the path is an argument.
+ */
+export function revealCommand(
+  platform: NodeJS.Platform,
+  file: string,
+  exists: boolean,
+): { command: string; args: string[] } {
+  const folder = path.dirname(file);
+  if (platform === 'darwin') return { command: 'open', args: exists ? ['-R', file] : [folder] };
+  if (platform === 'win32')
+    return { command: 'explorer.exe', args: exists ? [`/select,${file}`] : [folder] };
+  return { command: 'xdg-open', args: [folder] };
+}

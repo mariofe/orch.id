@@ -1,7 +1,162 @@
-import { useState } from 'react';
+import { useState, type SyntheticEvent } from 'react';
 
 import type { ModelSettings } from '../src/dashboard/types.js';
-import { Icon } from './ui.js';
+import { api, Dialog, Icon, messageOf, Notice } from './ui.js';
+
+const OTHER = '\u0000other';
+
+/** A dropdown of the provider's models, the CLI default, and "Other…" for any name. */
+function ModelChoice({
+  provider,
+  value,
+  onChange,
+  autoFocus,
+}: {
+  provider: ModelSettings['providers'][number];
+  value: string;
+  onChange: (value: string) => void;
+  autoFocus: boolean;
+}) {
+  const listed = value === '' || provider.options.some((o) => o.value === value);
+  const [custom, setCustom] = useState(!listed);
+  const chosen = provider.options.find((o) => o.value === value);
+  return (
+    <div className="model-choice">
+      <select
+        aria-label={`${provider.name} model`}
+        value={custom ? OTHER : value}
+        {...(autoFocus && { 'data-initial-focus': true })}
+        onChange={(event) => {
+          if (event.target.value === OTHER) {
+            setCustom(true);
+            return;
+          }
+          setCustom(false);
+          onChange(event.target.value);
+        }}
+      >
+        <option value="">CLI default (often the most expensive)</option>
+        {provider.options.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label === o.value ? o.value : `${o.label} (${o.value})`}
+          </option>
+        ))}
+        <option value={OTHER}>Other…</option>
+      </select>
+      {custom && (
+        <input
+          aria-label={`${provider.name} model name`}
+          value={value}
+          placeholder="Model name"
+          autoComplete="off"
+          spellCheck={false}
+          autoFocus
+          onChange={(event) => {
+            onChange(event.target.value);
+          }}
+        />
+      )}
+      {!custom && chosen?.description && <small>{chosen.description}</small>}
+      {provider.options.length === 0 && (
+        <small>No model list available for {provider.name}; choose Other… to type a name.</small>
+      )}
+    </div>
+  );
+}
+
+/** Shows the config file in the system file manager. Icon only. */
+export function RevealConfigButton({ settings }: { settings: ModelSettings }) {
+  const [error, setError] = useState<string>();
+  const label = error ?? `Show ${settings.configFile} in the file manager`;
+  return (
+    <button
+      type="button"
+      className={`icon-button tiny${error ? ' warn' : ''}`}
+      title={label}
+      aria-label={label}
+      onClick={() => {
+        setError(undefined);
+        void api('/models/reveal', 'POST').catch((cause: unknown) => {
+          setError(messageOf(cause));
+        });
+      }}
+    >
+      <Icon name="folder" size={14} />
+    </button>
+  );
+}
+
+/** Edits each provider's default model; saved to the config file and used at once. */
+export function ModelEditor({
+  settings,
+  onClose,
+  onSaved,
+}: {
+  settings: ModelSettings;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [values, setValues] = useState<Record<string, string>>(() =>
+    Object.fromEntries(settings.providers.map((p) => [p.id, p.model ?? ''])),
+  );
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string>();
+  const submit = async (event: SyntheticEvent) => {
+    event.preventDefault();
+    setSaving(true);
+    setError(undefined);
+    try {
+      for (const p of settings.providers) {
+        const next = (values[p.id] ?? '').trim();
+        if (next === (p.model ?? '')) continue;
+        await api(`/models/${encodeURIComponent(p.id)}`, 'PUT', {
+          model: next === '' ? null : next,
+        });
+      }
+      onSaved();
+      onClose();
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <Dialog title="Default models" onClose={onClose}>
+      <form className="form model-editor" onSubmit={(event) => void submit(event)}>
+        <p className="model-editor-file">
+          Saved in <code>{settings.configFile}</code> <RevealConfigButton settings={settings} />
+        </p>
+        {settings.providers.map((p, index) => (
+          <div key={p.id} className="model-field">
+            <span>{p.name}</span>
+            <ModelChoice
+              provider={p}
+              value={values[p.id] ?? ''}
+              autoFocus={index === 0}
+              onChange={(value) => {
+                setValues((current) => ({ ...current, [p.id]: value }));
+              }}
+            />
+          </div>
+        ))}
+        <p>
+          Used for tasks started from now on, here and in the CLI. Leave a field empty to use the
+          CLI&apos;s own default. A model chosen for a single task still wins.
+        </p>
+        {error && <Notice>{error}</Notice>}
+        <div className="dialog-actions">
+          <button type="button" className="button" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="button primary" disabled={saving}>
+            <Icon name="check" size={15} /> {saving ? 'Saving…' : 'Save'}
+          </button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
 
 /** A starting point that keeps token use down; the person edits it to taste. */
 function exampleConfig(settings: ModelSettings): string {
@@ -15,36 +170,66 @@ function exampleConfig(settings: ModelSettings): string {
   return JSON.stringify({ providers }, null, 2);
 }
 
-/** Each agent's model, always visible in the top bar. */
-export function ModelPills({ settings }: { settings: ModelSettings | undefined }) {
+/** Each agent's model, always visible in the top bar; click to change them. */
+export function ModelPills({
+  settings,
+  onChanged,
+}: {
+  settings: ModelSettings | undefined;
+  onChanged: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
   if (!settings) return null;
   return (
     <div className="model-pills" aria-label="Agent models">
       {settings.providers.map((p) => {
         const missing = p.model === null;
-        const title = missing
-          ? `${p.name} has no model set in ${settings.configFile}: it uses its CLI's default model.`
-          : `${p.name} uses ${p.model} (set in ${settings.configFile}).`;
+        const title = `${
+          missing
+            ? `${p.name} has no model set in ${settings.configFile}: it uses its CLI's default model.`
+            : `${p.name} uses ${p.model} (set in ${settings.configFile}).`
+        } Click to change.`;
         return (
-          <span
+          <button
+            type="button"
             key={p.id}
             className={`model-pill${missing ? ' warn' : ''}`}
             title={title}
             aria-label={title}
+            onClick={() => {
+              setEditing(true);
+            }}
           >
             <Icon name={missing ? 'alert' : 'zap'} size={13} />
             <span className="model-provider">{p.name}</span>
             <code>{p.model ?? 'CLI default'}</code>
-          </span>
+          </button>
         );
       })}
+      <RevealConfigButton settings={settings} />
+      {editing && (
+        <ModelEditor
+          settings={settings}
+          onSaved={onChanged}
+          onClose={() => {
+            setEditing(false);
+          }}
+        />
+      )}
     </div>
   );
 }
 
 /** A warning banner while models are not configured, or a restart is needed. */
-export function ModelWarning({ settings }: { settings: ModelSettings | undefined }) {
+export function ModelWarning({
+  settings,
+  onChanged,
+}: {
+  settings: ModelSettings | undefined;
+  onChanged: () => void;
+}) {
   const [copied, setCopied] = useState(false);
+  const [editing, setEditing] = useState(false);
   if (!settings) return null;
   const { warnings, error, restartNeeded } = settings;
   if (warnings.length === 0 && error === null && !restartNeeded) return null;
@@ -78,10 +263,18 @@ export function ModelWarning({ settings }: { settings: ModelSettings | undefined
         {error === null && (
           <>
             <p>
-              Save something like this as <code>{settings.configFile}</code>, then restart the
-              dashboard:
+              Choose them here, or save something like this as <code>{settings.configFile}</code>:
             </p>
             <pre>{example}</pre>
+            <button
+              type="button"
+              className="button primary"
+              onClick={() => {
+                setEditing(true);
+              }}
+            >
+              <Icon name="edit" size={15} /> Choose models
+            </button>{' '}
             <button
               type="button"
               className="button"
@@ -96,6 +289,15 @@ export function ModelWarning({ settings }: { settings: ModelSettings | undefined
             >
               <Icon name="copy" size={15} /> {copied ? 'Copied' : 'Copy'}
             </button>
+            {editing && (
+              <ModelEditor
+                settings={settings}
+                onSaved={onChanged}
+                onClose={() => {
+                  setEditing(false);
+                }}
+              />
+            )}
           </>
         )}
       </div>

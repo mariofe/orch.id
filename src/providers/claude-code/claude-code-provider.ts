@@ -61,17 +61,20 @@ export class ClaudeCodeProvider implements AgentProvider {
     tokenUsage: true,
   };
   readonly defaultTimeoutMs: number | undefined;
+  /** The model for requests without one; changeable at runtime (e.g. from the dashboard). */
+  defaultModel: string | undefined;
   readonly #executable: string;
 
   constructor(private readonly options: ClaudeCodeProviderOptions) {
     this.#executable = options.executable ?? 'claude';
     this.defaultTimeoutMs = options.defaultTimeoutMs;
+    this.defaultModel = options.defaultModel;
   }
 
   async run(request: AgentRequest, context: AgentRunContext): Promise<AgentResponse> {
     const args = buildClaudeArgs(request, {
       allowedTools: this.options.allowedTools ?? [],
-      ...(this.options.defaultModel !== undefined && { defaultModel: this.options.defaultModel }),
+      ...(this.defaultModel !== undefined && { defaultModel: this.defaultModel }),
       ...(context.outputJsonSchema && { outputJsonSchema: context.outputJsonSchema }),
     });
     assertNoBypassFlags(args);

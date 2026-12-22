@@ -57,11 +57,14 @@ export class CodexProvider implements AgentProvider {
     tokenUsage: true,
   };
   readonly defaultTimeoutMs: number | undefined;
+  /** The model for requests without one; changeable at runtime (e.g. from the dashboard). */
+  defaultModel: string | undefined;
   readonly #executable: string;
 
   constructor(private readonly options: CodexProviderOptions) {
     this.#executable = options.executable ?? 'codex';
     this.defaultTimeoutMs = options.defaultTimeoutMs;
+    this.defaultModel = options.defaultModel;
   }
 
   async run(request: AgentRequest, context: AgentRunContext): Promise<AgentResponse> {
@@ -90,7 +93,7 @@ export class CodexProvider implements AgentProvider {
   ): Promise<AgentResponse> {
     const args = buildCodexArgs(request, {
       skipGitRepoCheck: this.options.skipGitRepoCheck ?? false,
-      ...(this.options.defaultModel !== undefined && { defaultModel: this.options.defaultModel }),
+      ...(this.defaultModel !== undefined && { defaultModel: this.defaultModel }),
       ...(outputSchemaPath !== undefined && { outputSchemaPath }),
     });
     assertNoBypassFlags(args);

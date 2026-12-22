@@ -6,6 +6,9 @@ import { ExecaProcessRunner } from './infrastructure/process/execa-process-runne
 import type { ProcessRunner } from './infrastructure/process/process-runner.js';
 import { ClaudeCodeProvider } from './providers/claude-code/claude-code-provider.js';
 import { CodexProvider } from './providers/codex/codex-provider.js';
+import { CLAUDE_MODEL_OPTIONS } from './providers/claude-code/models.js';
+import { codexModelsCachePath, readCodexModelOptions } from './providers/codex/models.js';
+import type { ModelOption } from './providers/shared/model-options.js';
 import { AgentRegistry } from './core/agent/registry.js';
 import type { ApprovalHandler } from './orchestration/approvals.js';
 import { WorkflowEngine } from './orchestration/orchestrator.js';
@@ -53,8 +56,18 @@ import { TaskRouter } from './routing/router.js';
  * Composition root. This is the only place that chooses concrete
  * implementations; everything else receives its dependencies explicitly.
  */
+/** The built-in providers with a config block. */
+export type ConfiguredProviderId = keyof HarnessConfig['providers'];
+
 export interface Container {
   readonly config: HarnessConfig;
+  /**
+   * Uses `model` (null: the CLI's default) as a built-in provider's default model
+   * from now on, for routing and for agent calls. Changes only this process.
+   */
+  setProviderModel(providerId: ConfiguredProviderId, model: string | null): void;
+  /** Models a person can pick for a built-in provider (may be empty). Reads only. */
+  modelOptions(providerId: ConfiguredProviderId): Promise<readonly ModelOption[]>;
   /** Data directory outside repositories (global config, state, worktrees, logs). */
   readonly home: string;
   /** Start, resume, cancel, list and inspect tasks. */
@@ -85,6 +98,8 @@ export interface Container {
 export interface ContainerOverrides {
   readonly logger?: Logger;
   readonly processRunner?: ProcessRunner;
+  /** The Codex model cache to read model options from (tests). */
+  readonly codexModelsCache?: string;
   /** Replaces the built-in providers (tests register mock providers under the real ids). */
   readonly providers?: readonly AgentProvider[];
   readonly runStore?: WorkflowRunStore;
@@ -249,10 +264,26 @@ export function createContainer(
     createContextBuilder,
   });
 
+  const setProviderModel = (providerId: ConfiguredProviderId, model: string | null): void => {
+    const providerConfig: { model?: string | undefined } = config.providers[providerId];
+    if (model === null) delete providerConfig.model;
+    else providerConfig.model = model;
+    const provider = agents.find(providerId);
+    if (provider instanceof ClaudeCodeProvider || provider instanceof CodexProvider)
+      provider.defaultModel = model ?? undefined;
+  };
+
+  const modelOptions = async (providerId: ConfiguredProviderId): Promise<readonly ModelOption[]> =>
+    providerId === 'claude-code'
+      ? CLAUDE_MODEL_OPTIONS
+      : readCodexModelOptions(overrides.codexModelsCache ?? codexModelsCachePath());
+
   return {
     router,
     cooldowns,
     config,
+    setProviderModel,
+    modelOptions,
     home,
     taskService,
     logger,

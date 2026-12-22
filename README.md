@@ -50,7 +50,10 @@ Check it, without spending tokens:
 - `harness doctor` prints a `Models` line, and a warning for each provider without one.
 - `harness route "some task"` shows the model each role will use.
 - The dashboard shows each agent's model in its top bar, and a warning banner while
-  none is configured.
+  none is configured. **Click a model there to change it**: the dashboard writes
+  `providers.<id>.model` into the config file (keeping everything else in it) and uses
+  it for new tasks right away, no restart. The folder button next to the models shows
+  the file in Finder (Explorer, or your file manager on Linux).
 
 To spend more only where it matters, set models per role (`workflows.<kind>.models`,
 e.g. `"feature": { "models": { "reviewer": "opus" } }`), per project

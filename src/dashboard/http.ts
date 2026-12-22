@@ -233,6 +233,17 @@ async function api(
   const method = request.method;
   if (resource === 'overview' && id === undefined && method === 'GET')
     return ok(await service.overview(url.searchParams.get('project') ?? undefined));
+  if (resource === 'models' && id === 'reveal' && action === undefined && method === 'POST') {
+    await service.revealConfig();
+    return ok({ revealed: true });
+  }
+  if (resource === 'models' && id && action === undefined && method === 'PUT')
+    return ok(
+      await service.setProviderModel(
+        id,
+        z.strictObject({ model: z.string().max(200).nullable() }).parse(await body(request)).model,
+      ),
+    );
   if (resource === 'models' && id === undefined && method === 'GET')
     return ok(await service.modelSettings());
   if (resource === 'providers') {

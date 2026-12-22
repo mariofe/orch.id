@@ -220,6 +220,8 @@ export function cli(
     harnessHome: home,
     providers,
     logger: silent,
+    // Never the person's own Codex model cache.
+    codexModelsCache: path.join(home, 'codex-models-cache.json'),
   });
   const answers = [...(options.answers ?? [])];
   return {

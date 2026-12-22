@@ -2107,6 +2107,57 @@ meter::-webkit-meter-optimum-value {
   font-size: 12px;
   font-weight: 630;
 }
+button.model-pill {
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 630;
+}
+button.model-pill:hover {
+  border-color: var(--accent-text);
+}
+.icon-button.tiny {
+  width: 24px;
+  height: 24px;
+  color: var(--muted);
+}
+.icon-button.tiny.warn {
+  color: var(--amber);
+}
+.model-field {
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.model-choice {
+  display: grid;
+  gap: 6px;
+}
+.model-choice select,
+.model-choice input {
+  border: 1px solid var(--control-line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  min-height: 35px;
+  padding: 6px 8px;
+  font-size: 13px;
+}
+.model-choice input {
+  font-family: var(--mono);
+}
+.model-choice small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 470;
+}
+.model-editor-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
 .model-pill .model-provider {
   color: var(--muted);
   font-weight: 600;

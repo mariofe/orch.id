@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readdir, realpath, stat } from 'node:fs/promises';
+import { mkdir, readdir, realpath, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -9,8 +9,13 @@ import type { MemoryUpdate } from '../memory/updates.js';
 import type { MemoryPreview } from '../memory/store.js';
 
 import { GLOBAL_CONFIG_FILE, loadConfigWithSources, type HarnessConfig } from '../config/config.js';
-import { ROLES_OF, WORKFLOW_KINDS, WorkflowSettingsSchema } from '../config/settings.js';
-import type { Container } from '../container.js';
+import {
+  ModelNameSchema,
+  ROLES_OF,
+  WORKFLOW_KINDS,
+  WorkflowSettingsSchema,
+} from '../config/settings.js';
+import type { ConfiguredProviderId, Container } from '../container.js';
 import { ContextSanitizer } from '../context/sanitize.js';
 import type { TokenUsage } from '../core/agent/response.js';
 import { HarnessError } from '../core/errors.js';
@@ -20,6 +25,12 @@ import { PricingTable } from '../costs/pricing.js';
 import { runCostReport } from '../costs/report.js';
 import { budgetUsage } from '../orchestration/budget.js';
 import { readCheckout, readHandoff } from './handoff.js';
+import {
+  ModelConfigError,
+  parseModelName,
+  revealCommand,
+  writeProviderModel,
+} from './model-config.js';
 import type { WorkflowEvent } from '../orchestration/events.js';
 import { isTerminal } from '../orchestration/state-machine.js';
 import { FileRecordStore } from '../persistence/record-store.js';
@@ -265,8 +276,62 @@ export class DashboardService {
    * The models agents use, from the config file as it is now (so an edit
    * shows without a restart), with warnings when none are set.
    */
+  /** The file the dashboard edits: `--config` if given (it wins over the global file). */
+  #configFile(): string {
+    return this.#configPath ?? path.join(this.container.home, GLOBAL_CONFIG_FILE);
+  }
+
+  /**
+   * Sets a provider's default model in the config file and uses it here at once,
+   * for tasks started from now on. `model` null (or empty) removes it.
+   */
+  async setProviderModel(providerId: string, input: unknown): Promise<ModelSettings> {
+    const ids = Object.keys(this.container.config.providers);
+    if (!ids.includes(providerId) || !this.container.agents.has(providerId)) {
+      throw new DashboardError(404, `Unknown provider "${providerId}"`);
+    }
+    const id = providerId as ConfiguredProviderId;
+    try {
+      const model = parseModelName(input);
+      const allowed = this.container.agents.get(id).capabilities.models;
+      if (model !== null && allowed && !allowed.includes(model)) {
+        throw new ModelConfigError(400, `${id} accepts only: ${allowed.join(', ')}`);
+      }
+      await writeProviderModel(this.#configFile(), id, model);
+      const effective = (
+        await loadConfigWithSources({
+          home: this.container.home,
+          ...(this.#configPath !== undefined && { configPath: this.#configPath }),
+        })
+      ).config.providers[id].model;
+      this.container.setProviderModel(id, effective ?? null);
+    } catch (error) {
+      if (error instanceof ModelConfigError) throw new DashboardError(error.status, error.message);
+      throw error;
+    }
+    return this.modelSettings();
+  }
+
+  /** Shows the config file (or its folder) in the system file manager. */
+  async revealConfig(): Promise<void> {
+    const file = this.#configFile();
+    const exists = await stat(file).then(
+      (s) => s.isFile(),
+      () => false,
+    );
+    if (!exists) await mkdir(path.dirname(file), { recursive: true });
+    const { command, args } = revealCommand(process.platform, file, exists);
+    const result = await this.container.processRunner
+      .run({ command, args, cwd: path.dirname(file), timeoutMs: 10_000 })
+      .catch(() => undefined);
+    // explorer.exe exits 1 even when it worked.
+    if (!result || (result.exitCode !== 0 && process.platform !== 'win32')) {
+      throw new DashboardError(500, `Couldn't open the file manager; the file is ${file}`);
+    }
+  }
+
   async modelSettings(): Promise<ModelSettings> {
-    const file = path.join(this.container.home, GLOBAL_CONFIG_FILE);
+    const file = this.#configFile();
     const exists = await stat(file).then(
       (s) => s.isFile(),
       () => false,
@@ -286,13 +351,30 @@ export class DashboardService {
     const running = this.container.config;
     const current = config ?? running;
     const ids = Object.keys(current.providers) as (keyof HarnessConfig['providers'])[];
-    const providers = ids
-      .filter((id) => this.container.agents.has(id))
-      .map((id) => ({
-        id,
-        name: this.container.agents.get(id).displayName,
-        model: current.providers[id].model ?? null,
-      }));
+    const providers = await Promise.all(
+      ids
+        .filter((id) => this.container.agents.has(id))
+        .map(async (id) => {
+          const allowed = this.container.agents.get(id).capabilities.models;
+          const options = (await this.container.modelOptions(id).catch(() => []))
+            .filter(
+              (o) =>
+                ModelNameSchema.safeParse(o.value).success &&
+                (!allowed || allowed.includes(o.value)),
+            )
+            .map((o) => ({
+              value: o.value,
+              label: this.safeText(o.label),
+              description: this.safeText(o.description),
+            }));
+          return {
+            id,
+            name: this.container.agents.get(id).displayName,
+            model: current.providers[id].model ?? null,
+            options,
+          };
+        }),
+    );
     const roleModels = (c: HarnessConfig) =>
       (['defaults', ...WORKFLOW_KINDS] as const).flatMap((scope) =>
         Object.entries(c.workflows[scope]?.models ?? {}).map(([role, model]) => ({
