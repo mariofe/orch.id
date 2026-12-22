@@ -108,8 +108,13 @@ From the harness checkout, install dependencies and start the dashboard:
 
 ```sh
 npm install
-npm run dashboard -- --project .
+npm run dashboard -- --project ~/code/my-app
 ```
+
+The dashboard never changes the orch.id checkout it runs from. You can add it as a
+project to look at its tasks, but starting, resuming or retrying tasks, quick edits,
+switching its branch and memory or config edits are refused there; use the CLI or
+your editor for orch.id itself.
 
 Open [the dashboard](http://127.0.0.1:4173/). Omit `--project` to choose a
 repository in the browser, or pass a different checkout path. In **Add project**, type

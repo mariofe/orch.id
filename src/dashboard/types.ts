@@ -19,6 +19,8 @@ export interface Project {
   id: string;
   name: string;
   root: string;
+  /** The orch.id checkout this dashboard runs from: shown, but never changed by the dashboard. */
+  harness?: boolean | undefined;
 }
 
 export interface TaskRequest {
@@ -163,6 +165,8 @@ export interface ProjectCheckout {
   commit: string | null;
   /** The branch is a task branch (project-checkout mode), not one of the person's own. */
   isTask: boolean;
+  /** False for orch.id's own checkout, which the dashboard never switches. */
+  switchable?: boolean | undefined;
 }
 
 /** A task branch's local Git state, for continuing in the person's own tools. */

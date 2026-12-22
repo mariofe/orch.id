@@ -24,8 +24,8 @@ const STATUS_TEXT: Record<QuickEditTurn['status'], string> = {
  * no commit; follow-ups continue the agent's session.
  */
 export function QuickEditPage({
-  projects,
-  project,
+  projects: allProjects,
+  project: scoped,
   select,
   overview,
   models,
@@ -40,6 +40,9 @@ export function QuickEditPage({
   revision: number;
   addProject: () => void;
 }) {
+  // Not orch.id's own checkout: an edit there would change the running dashboard.
+  const projects = allProjects.filter(({ harness }) => harness !== true);
+  const project = scoped && scoped.harness !== true ? scoped : projects[0];
   const providers = overview?.providers ?? [];
   const [providerId, setProviderId] = useState('');
   const [model, setModel] = useState('');
@@ -107,7 +110,7 @@ export function QuickEditPage({
   if (!projects.length)
     return (
       <Empty icon="terminal" title="Add a project first">
-        <p>Quick edits run in one of your projects.</p>
+        <p>Quick edits run in one of your projects, not in orch.id itself.</p>
         <button type="button" className="button primary" onClick={addProject}>
           <Icon name="plus" size={16} /> Add project
         </button>

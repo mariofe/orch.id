@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, realpath, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 
 import { z } from 'zod';
@@ -139,6 +140,8 @@ export class DashboardService {
   readonly #pricing: PricingTable;
   readonly #searchLimits: Partial<SearchLimits>;
   readonly #configPath: string | undefined;
+  /** The orch.id checkout this code runs from (src/ and dist/ are both two levels down). */
+  readonly #harnessRoot: Promise<string | null>;
 
   constructor(
     private readonly container: Container,
@@ -147,10 +150,18 @@ export class DashboardService {
       searchLimits?: Partial<SearchLimits>;
       /** `--config` given to the dashboard, layered over the global file. */
       configPath?: string;
+      /** The orch.id checkout the dashboard never changes; default: where this code runs from. */
+      harnessRoot?: string | null;
     } = {},
   ) {
     this.#userHome = path.resolve(options.userHome ?? os.homedir());
     this.#configPath = options.configPath;
+    this.#harnessRoot =
+      options.harnessRoot === null
+        ? Promise.resolve(null)
+        : realpath(options.harnessRoot ?? fileURLToPath(new URL('../..', import.meta.url))).catch(
+            () => null,
+          );
     this.#searchLimits = options.searchLimits ?? {};
     this.#pricing = new PricingTable(container.config.pricing);
     this.#projects = new FileRecordStore(path.join(container.home, 'dashboard', 'projects'), {
@@ -180,12 +191,30 @@ export class DashboardService {
     return record.data;
   }
 
+  /**
+   * A project the dashboard may change: anything but the orch.id checkout it runs
+   * from. Tasks, quick edits, branch switches and memory edits there would change the
+   * running dashboard, so they're refused; viewing stays possible.
+   */
+  async #editableProject(id: string): Promise<Project> {
+    const project = await this.project(id);
+    if (project.root === (await this.#harnessRoot))
+      throw new DashboardError(
+        409,
+        'The dashboard doesn’t change orch.id itself. Use the CLI or your editor for that.',
+      );
+    return project;
+  }
+
   /** The branch checked out in the project's own checkout. */
   async checkout(id: string): Promise<ProjectCheckout> {
     const project = await this.project(id);
-    return readCheckout(this.container.git, project.root, (branch) =>
+    const checkout = await readCheckout(this.container.git, project.root, (branch) =>
       this.container.workspaces.isTaskBranch(project.root, branch),
     );
+    return project.root === (await this.#harnessRoot)
+      ? { ...checkout, switchable: false }
+      : checkout;
   }
 
   /** Lists the subdirectories of a directory (default: the user's home) for the project picker. */
@@ -501,8 +530,9 @@ export class DashboardService {
   }
 
   async overview(projectId?: string): Promise<Overview> {
+    const harnessRoot = await this.#harnessRoot;
     const projects = (await this.#projects.list())
-      .map(({ data }) => data)
+      .map(({ data }) => (data.root === harnessRoot ? { ...data, harness: true } : data))
       .sort((a, b) => a.name.localeCompare(b.name));
     if (projectId !== undefined && !projects.some((project) => project.id === projectId)) {
       throw new DashboardError(404, 'Project not found');
@@ -618,7 +648,7 @@ export class DashboardService {
   }
 
   async start(input: TaskRequest): Promise<TaskRow> {
-    const project = await this.project(input.projectId);
+    const project = await this.#editableProject(input.projectId);
     const id = `task-${randomUUID()}`;
     const job = this.#job(
       {
@@ -706,6 +736,7 @@ export class DashboardService {
     ) {
       throw new DashboardError(409, 'Only interrupted or paused tasks can be resumed');
     }
+    await this.#editableProject(row.projectId);
     const job = this.#job(
       { ...row, activity: 'running', status: 'pending' },
       task.requirements.text,
@@ -723,6 +754,7 @@ export class DashboardService {
     const job = this.#jobs.get(id);
     if ((row.status !== 'failed' && row.status !== 'canceled') || job?.settled === false)
       throw new DashboardError(409, 'Only failed or canceled tasks can be retried');
+    await this.#editableProject(row.projectId);
     // Setup can fail before the workflow writes its first checkpoint.
     if (job?.request && !savedTask) return this.start(job.request);
     const { task, project } = await this.#storedTask(id);
@@ -1064,7 +1096,7 @@ export class DashboardService {
   }
 
   async proposeMemory(id: string, request: MemoryRequest) {
-    const project = await this.project(id);
+    const project = await this.#editableProject(id);
     const update = await this.container.memory.propose(project.root, {
       ...request,
       source: { kind: 'user', ref: 'dashboard' },
@@ -1086,7 +1118,7 @@ export class DashboardService {
   }
 
   async applyMemory(id: string, proposalId: string) {
-    const project = await this.project(id);
+    const project = await this.#editableProject(id);
     const proposal = this.#memoryProposals.get(proposalId);
     if (proposal?.projectId !== id)
       throw new DashboardError(409, 'Preview the edit again before applying it');
@@ -1100,7 +1132,7 @@ export class DashboardService {
 
   async proposeProjectConfig(id: string) {
     const proposal = await this.container.taskService.proposeProjectConfig(
-      (await this.project(id)).root,
+      (await this.#editableProject(id)).root,
     );
     return 'update' in proposal
       ? this.#rememberProposal(id, proposal.update, proposal.preview)
@@ -1158,7 +1190,7 @@ export class DashboardService {
    * while a task or quick edit uses the checkout (`WorkspaceManager.switchBranch`).
    */
   async switchBranch(id: string, branch: string): Promise<ProjectCheckout> {
-    const project = await this.project(id);
+    const project = await this.#editableProject(id);
     await this.container.workspaces.switchBranch(project.root, branch);
     this.#notify();
     return this.checkout(id);
@@ -1169,7 +1201,7 @@ export class DashboardService {
    * branch. A `conversationId` continues an earlier conversation's agent session.
    */
   async startQuickEdit(input: QuickEditStart): Promise<QuickEditConversation> {
-    const project = await this.project(input.projectId);
+    const project = await this.#editableProject(input.projectId);
     const provider = this.container.agents.find(input.providerId);
     if (!provider) throw new DashboardError(404, `Unknown agent "${input.providerId}"`);
     let model: string | null;

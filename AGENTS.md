@@ -333,6 +333,10 @@ picks a branch: `WorkspaceManager.switchBranch` switches the project's own check
 an existing local branch, never forced, with hooks disabled, under the checkout
 lease, and refuses with staged, modified or conflicted files or a Git operation in
 progress. Never add a forced switch, a stash or a discard to it.
+The dashboard never changes the orch.id checkout it runs from
+(`DashboardService` resolves it from its own location): every action that writes to a
+project or its Git state goes through `#editableProject`, which refuses it. Viewing,
+renaming and removing the project stay allowed. Route new write actions through it.
 Quick edits (`src/workflows/edit/quick-edit.ts`, `QuickEditService`) are one
 write-mode `executeAgent` call with the agent the person chose, in the project's own
 checkout on its current branch, under the checkout lease: no task, branch, validation

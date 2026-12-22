@@ -76,6 +76,15 @@ export function CheckoutBranch({
       : data && data.changedFiles > 0
         ? `${data.changedFiles} file${data.changedFiles === 1 ? ' has' : 's have'} uncommitted changes. Commit or stash them yourself to switch.`
         : null;
+  // orch.id's own checkout: shown, never switched from the dashboard.
+  if (checkout.switchable === false)
+    return (
+      <span className={`checkout-branch${warn ? ' warn' : ''}`} title={title} aria-label={title}>
+        <Icon name="branch" size={14} />
+        {label && <span className="checkout-label">{label}</span>}
+        <code>{text}</code>
+      </span>
+    );
   return (
     <div className="branch-switcher" ref={root}>
       <button

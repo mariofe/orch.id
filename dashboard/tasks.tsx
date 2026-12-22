@@ -340,6 +340,8 @@ export function NewTask({
   onClose: () => void;
   onCreated: (row: TaskRow) => void;
 }) {
+  // orch.id's own checkout is shown but never changed from the dashboard.
+  const editable = overview.projects.filter(({ harness }) => harness !== true);
   const [kind, setKind] = useState<TaskRequest['workflow']>(preset ?? 'auto');
   const [agents, setAgents] = useState<Record<string, string>>({});
   const [models, setModels] = useState<Record<string, string>>({});
@@ -386,8 +388,14 @@ export function NewTask({
         <div className="form-row">
           <label>
             Project
-            <select required name="project" defaultValue={projectId || overview.projects[0]?.id}>
-              {overview.projects.map((project) => (
+            <select
+              required
+              name="project"
+              defaultValue={
+                editable.some(({ id }) => id === projectId) ? projectId : editable[0]?.id
+              }
+            >
+              {editable.map((project) => (
                 <option value={project.id} key={project.id}>
                   {project.name}
                 </option>

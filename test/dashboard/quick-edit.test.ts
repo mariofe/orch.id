@@ -104,6 +104,42 @@ describe('dashboard quick edits', () => {
     }
   });
 
+  it('never changes orch.id itself: tasks, quick edits, branches, memory and config', async () => {
+    const harness = await createRepo();
+    const other = await createRepo();
+    const agents = providers();
+    const dashboard = new DashboardService(cli(home(), other.root, agents.all).container, {
+      harnessRoot: harness.root,
+    });
+    try {
+      const own = await dashboard.addProject(harness.root);
+      const project = await dashboard.addProject(other.root);
+      const { projects } = await dashboard.overview();
+      expect(projects.find(({ id }) => id === own.id)?.harness).toBe(true);
+      expect(projects.find(({ id }) => id === project.id)?.harness).toBeUndefined();
+      const refused = { status: 409, message: expect.stringMatching(/orch\.id itself/) };
+      await expect(
+        dashboard.startQuickEdit({ projectId: own.id, providerId: 'codex', prompt: 'x' }),
+      ).rejects.toMatchObject(refused);
+      await expect(
+        dashboard.start({ projectId: own.id, workflow: 'quick', requirements: 'x', settings: {} }),
+      ).rejects.toMatchObject(refused);
+      await harness.sh(['branch', 'other']);
+      await expect(dashboard.switchBranch(own.id, 'other')).rejects.toMatchObject(refused);
+      await expect(
+        dashboard.proposeMemory(own.id, { operations: [] } as never),
+      ).rejects.toMatchObject(refused);
+      await expect(dashboard.proposeProjectConfig(own.id)).rejects.toMatchObject(refused);
+      expect(await dashboard.checkout(own.id)).toMatchObject({ branch: 'main', switchable: false });
+      expect((await dashboard.checkout(project.id)).switchable).toBeUndefined();
+      expect(await harness.sh(['branch', '--show-current'])).toBe('main');
+      expect(agents.codex.calls).toHaveLength(0);
+      expect(agents.claude.calls).toHaveLength(0);
+    } finally {
+      await dashboard.stop();
+    }
+  });
+
   it('lists branches and switches the checkout over HTTP, refusing with uncommitted changes', async () => {
     const repo = await createRepo();
     await repo.sh(['branch', 'feature/login']);

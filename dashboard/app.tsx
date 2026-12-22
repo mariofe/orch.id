@@ -107,10 +107,10 @@ export function App() {
 
   const newTask = useCallback(
     (workflow?: WorkflowKind) => {
-      if (projects.length) setCreate(workflow ? { workflow } : {});
+      if (projects.some(({ harness }) => harness !== true)) setCreate(workflow ? { workflow } : {});
       else setAdd(true);
     },
-    [projects.length],
+    [projects],
   );
 
   useEffect(() => {
