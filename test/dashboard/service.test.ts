@@ -41,6 +41,45 @@ describe('dashboard origin checks', () => {
 });
 
 describe('dashboard task and project integration', () => {
+  it('shows the concrete agent after a fallback and keeps the configured chain readable', async () => {
+    const repo = await makeProject(createRepo, {
+      validation: false,
+      routing: { fallbacks: { default: ['claude-code'] } },
+    });
+    const agent = agents({
+      fail: {
+        codex: { error: { code: 'RATE_LIMITED', message: 'Rate limited', retryable: false } },
+      },
+    });
+    const dashboard = new DashboardService(cli(home(), repo.root, agent.providers).container);
+    try {
+      const project = await dashboard.addProject(repo.root);
+      const task = await dashboard.start({
+        projectId: project.id,
+        workflow: 'quick',
+        requirements: 'Update the greeting.',
+        settings: {},
+      });
+      await vi.waitFor(
+        async () => {
+          const detail = await dashboard.detail(task.taskId);
+          expect(detail.row.status).toBe('succeeded');
+          expect(detail.agentLabels?.['implementer']).toBe('Codex → Claude Code');
+          expect(detail.run?.attempts.find(({ stepId }) => stepId === 'implement')).toMatchObject({
+            providerLabel: 'Claude Code',
+          });
+          expect(detail.logs).toContainEqual(
+            expect.objectContaining({ step: 'implement', source: 'Claude Code', text: 'Done.' }),
+          );
+          expect(detail.run?.outputs['implement']).toBe('Done.');
+        },
+        { timeout: 5000 },
+      );
+    } finally {
+      await dashboard.stop();
+    }
+  });
+
   it('automatically runs advice-only UI requests in Architect', async () => {
     const repo = await makeProject(createRepo, { validation: false });
     const agent = agents({ critiques: [REVISE] });

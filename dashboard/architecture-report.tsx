@@ -1,4 +1,5 @@
 import type { TaskDetail } from '../src/dashboard/types.js';
+import { ReportText } from './readable-output.js';
 
 export function ArchitectureReport({
   report,
@@ -9,19 +10,17 @@ export function ArchitectureReport({
   return (
     <article className="card content-card architecture-report" aria-label="Architecture proposal">
       <h2>{proposal.title}</h2>
-      <p className="preserve">{proposal.summary}</p>
+      <ReportText text={proposal.summary} />
       <h3>Context</h3>
-      <p className="preserve">{proposal.context}</p>
+      <ReportText text={proposal.context} />
       <h3>Decisions</h3>
       {proposal.decisions.map((decision) => (
         <section key={decision.id}>
           <h4>
             {decision.id} · {decision.title}
           </h4>
-          <p className="preserve">{decision.decision}</p>
-          <p className="preserve">
-            <strong>Rationale</strong> {decision.rationale}
-          </p>
+          <ReportText text={decision.decision} />
+          <ReportText text={`**Rationale** ${decision.rationale}`} />
           {decision.alternatives.length > 0 && (
             <>
               <h5>Alternatives considered</h5>

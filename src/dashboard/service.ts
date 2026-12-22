@@ -39,9 +39,10 @@ import type { WorkflowEvent } from '../orchestration/events.js';
 import { isTerminal } from '../orchestration/state-machine.js';
 import { FileRecordStore } from '../persistence/record-store.js';
 import type { WorkflowRunState } from '../persistence/run-store.js';
-import { decodeSession } from '../routing/fallback-provider.js';
+import { decodeSession, fallbackProviderId } from '../routing/fallback-provider.js';
 import { TaskRouter } from '../routing/router.js';
 import { loadProjectConfig } from '../validation/project-config.js';
+import type { FeatureTaskState } from '../workflows/feature/task-state.js';
 import {
   ArchitectResultSchema,
   ArchitectureProposalSchema,
@@ -597,6 +598,7 @@ export class DashboardService {
       if (current) return current;
       const created: AgentMetrics = {
         id,
+        label: this.#agentLabel(id),
         calls: 0,
         durationMs: 0,
         tokens: 0,
@@ -918,12 +920,18 @@ export class DashboardService {
       this.#log(job, event.stepId, 'harness', event.failure.message, 'warn');
     } else if (event.type === 'agent-event') {
       const agent = event.event;
-      if (agent.type === 'text')
-        this.#log(job, event.stepId, agent.providerId, agent.text, 'output');
+      const owner =
+        agent.type === 'completed'
+          ? this.#sessionProvider(agent.providerId, agent.response.sessionId)
+          : 'actualProviderId' in agent
+            ? agent.actualProviderId
+            : undefined;
+      const source = this.#agentLabel(owner ?? agent.providerId);
+      if (agent.type === 'text') this.#log(job, event.stepId, source, agent.text, 'output');
       if (agent.type === 'diagnostic')
-        this.#log(job, event.stepId, agent.providerId, agent.message, agent.level);
+        this.#log(job, event.stepId, source, agent.message, agent.level);
       if (agent.type === 'tool-call')
-        this.#log(job, event.stepId, agent.providerId, `Tool: ${agent.toolName}`, 'tool');
+        this.#log(job, event.stepId, source, `Tool: ${agent.toolName}`, 'tool');
       if (
         agent.type === 'completed' &&
         agent.response.output &&
@@ -934,10 +942,38 @@ export class DashboardService {
             line.text === agent.response.output,
         )
       ) {
-        this.#log(job, event.stepId, agent.providerId, agent.response.output, 'output');
+        this.#log(job, event.stepId, source, agent.response.output, 'output');
       }
     }
     this.#notify(job.row.taskId);
+  }
+
+  #sessionProvider(id: string, sessionId?: string): string | undefined {
+    return id.startsWith('fallback-') && sessionId
+      ? decodeSession(sessionId)?.providerId
+      : undefined;
+  }
+
+  #agentLabel(id: string, task?: FeatureTaskState): string {
+    if (id === 'codex') return 'Codex';
+    if (id === 'claude-code') return 'Claude Code';
+    const routing = task?.options.routing;
+    if (id.startsWith('fallback-') && routing) {
+      const chain = Object.values(routing.chains).find(
+        (candidates) => fallbackProviderId(candidates, routing.fallbackOn) === id,
+      );
+      if (chain)
+        return chain
+          .map(({ providerId, model }) => {
+            const label = this.#agentLabel(providerId);
+            return model === null ? label : `${label} / ${model}`;
+          })
+          .join(' → ');
+    }
+    return (
+      this.container.agents.find(id)?.displayName ??
+      (id.startsWith('fallback-') ? 'Agent fallback' : id)
+    );
   }
 
   #log(
@@ -1020,6 +1056,10 @@ export class DashboardService {
           attempts: run.attempts.map(({ agent, ...attempt }) => ({
             ...attempt,
             ...(agent && {
+              providerLabel: this.#agentLabel(
+                this.#sessionProvider(agent.providerId, agent.sessionId) ?? agent.providerId,
+                task,
+              ),
               agent: {
                 providerId: agent.providerId,
                 mode: agent.mode,
@@ -1037,18 +1077,34 @@ export class DashboardService {
         }
       : null;
     const architecture = row.workflow === 'architect' && run ? architectureReport(run) : undefined;
+    const costs = run ? runCostReport(run, this.#pricing) : null;
     return {
       row: job?.decision ? { ...row, status: 'awaiting-approval' } : row,
       requirements: task?.requirements.text ?? job?.requirements ?? '',
       task: publicTask,
       run: publicRun,
+      agentLabels: Object.fromEntries(
+        Object.entries(task?.options.agents ?? {}).map(([role, id]) => [
+          role,
+          this.#agentLabel(id, task),
+        ]),
+      ),
       ...(architecture && { architecture }),
       logs: job?.logs ?? [],
       archiveCount: task?.archived.length ?? 0,
       stages: run?.definition?.steps ?? [],
       decision: job?.decision?.request ?? null,
       usage: budgetUsage(run?.attempts ?? [], run?.activeMs ?? 0),
-      costs: run ? runCostReport(run, this.#pricing) : null,
+      costs: costs && {
+        ...costs,
+        sessions: costs.sessions.map((session) => ({
+          ...session,
+          providerId: this.#agentLabel(
+            this.#sessionProvider(session.providerId, session.sessionId) ?? session.providerId,
+            task,
+          ),
+        })),
+      },
       agents: this.#agentMetrics(run ? [run] : [], false),
     };
   }

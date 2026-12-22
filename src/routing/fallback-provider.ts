@@ -228,13 +228,17 @@ function providerEvent(
 ): AgentProviderEvent | undefined {
   switch (event.type) {
     case 'session':
-      return { type: 'session', sessionId: encodeSession(providerId, String(event['sessionId'])) };
+      return {
+        type: 'session',
+        sessionId: encodeSession(providerId, String(event['sessionId'])),
+        actualProviderId: providerId,
+      };
     case 'text':
     case 'tool-call':
     case 'usage':
     case 'diagnostic': {
       const { providerId: _p, timestamp: _t, ...rest } = event;
-      return rest as unknown as AgentProviderEvent;
+      return { ...rest, actualProviderId: providerId } as AgentProviderEvent;
     }
     default:
       return undefined;

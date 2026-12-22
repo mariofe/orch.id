@@ -890,6 +890,32 @@ td small,
 .architecture-report li + li {
   margin-top: 5px;
 }
+.report-text {
+  max-width: 76ch;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.report-text pre {
+  overflow: auto;
+  max-height: 28rem;
+}
+.output-fields {
+  display: grid;
+  gap: 12px;
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--accent-line);
+}
+.output-fields dt {
+  text-transform: capitalize;
+  font-weight: 650;
+}
+.output-fields dd {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+.output-list > li + li {
+  margin-top: 8px;
+}
 .capitalize {
   text-transform: capitalize;
 }

@@ -5,7 +5,7 @@ import type { MemoryOperationInput, MemoryUpdate } from '../memory/updates.js';
 import type { LoadedMemory, MemoryPreview } from '../memory/store.js';
 import type { RunCostReport } from '../costs/report.js';
 import type { BudgetUsage } from '../orchestration/budget.js';
-import type { WorkflowRunState } from '../persistence/run-store.js';
+import type { StepAttemptRecord, WorkflowRunState } from '../persistence/run-store.js';
 import type { ValidationApprovalRequest } from '../validation/authorization.js';
 import type { ArchitectureProposal, Critique } from '../workflows/architect/schemas.js';
 import type { ArchivedOutput, FeatureTaskState } from '../workflows/feature/task-state.js';
@@ -65,11 +65,16 @@ export interface TaskDetail {
   row: TaskRow;
   requirements: string;
   task: Omit<FeatureTaskState, 'sessions' | 'archived'> | null;
-  run: Pick<
-    WorkflowRunState,
-    'createdAt' | 'finishedAt' | 'attempts' | 'outputs' | 'output' | 'transitions' | 'error'
-  > | null;
+  run:
+    | (Pick<
+        WorkflowRunState,
+        'createdAt' | 'finishedAt' | 'outputs' | 'output' | 'transitions' | 'error'
+      > & {
+        attempts: readonly (StepAttemptRecord & { providerLabel?: string })[];
+      })
+    | null;
   logs: LogLine[];
+  agentLabels?: Record<string, string>;
   architecture?: {
     proposal: ArchitectureProposal;
     critique: Critique | null;
@@ -86,6 +91,7 @@ export interface TaskDetail {
 
 export interface AgentMetrics {
   id: string;
+  label?: string;
   calls: number;
   durationMs: number;
   tokens: number;

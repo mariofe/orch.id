@@ -288,7 +288,7 @@ export function UsagePage({ overview }: { overview: Overview | undefined }) {
                   {metrics.byProvider.map((provider) => (
                     <tr key={provider.id}>
                       <td>
-                        <strong>{provider.id}</strong>
+                        <strong>{provider.label ?? provider.id}</strong>
                       </td>
                       <td>{provider.calls}</td>
                       <td>{duration(provider.durationMs)}</td>

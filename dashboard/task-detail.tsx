@@ -30,6 +30,7 @@ import { CostBreakdown, CostRows } from './costs.js';
 import { Handoff } from './handoff.js';
 import { CheckoutBranch } from './checkout.js';
 import { ArchitectureReport } from './architecture-report.js';
+import { ReadableOutput, ReportText } from './readable-output.js';
 
 const STAGE_NAMES: Record<string, string> = {
   'final-approval': 'Approval',
@@ -211,12 +212,7 @@ export function DetailPage({
       {tab === 'Overview' && (
         <>
           {detail.architecture && <ArchitectureReport report={detail.architecture} />}
-          {typeof detail.run?.output === 'string' && (
-            <section className="card content-card">
-              <h2>Run result</h2>
-              <p className="preserve">{detail.run.output}</p>
-            </section>
-          )}
+          <RunResult detail={detail} />
           <TaskOverview detail={detail} />
         </>
       )}
@@ -405,8 +401,8 @@ function TaskOverview({ detail }: { detail: TaskDetail }) {
         {task?.plan && (
           <details className="record">
             <summary>Implementation plan</summary>
-            <p className="preserve">{task.plan.summary}</p>
-            <p className="preserve">{task.plan.approach}</p>
+            <ReportText text={task.plan.summary} />
+            <ReportText text={task.plan.approach} />
             <ol>
               {task.plan.steps.map((step, index) => (
                 <li key={index}>{step}</li>
@@ -487,7 +483,7 @@ function TaskOverview({ detail }: { detail: TaskDetail }) {
               {detail.agents.map((agent) => (
                 <div key={agent.id}>
                   <dt>
-                    <code>{agent.id}</code>
+                    <span>{agent.label ?? agent.id}</span>
                   </dt>
                   <dd>
                     <ContextLeft context={agent.context} />
@@ -503,7 +499,8 @@ function TaskOverview({ detail }: { detail: TaskDetail }) {
               <div key={role}>
                 <span className="capitalize">{role}</span>
                 <code>
-                  {task.options.models[role] ? `${agent} / ${task.options.models[role]}` : agent}
+                  {detail.agentLabels?.[role] ?? agent}
+                  {task.options.models[role] && ` / ${task.options.models[role]}`}
                 </code>
               </div>
             ))}
@@ -511,6 +508,49 @@ function TaskOverview({ detail }: { detail: TaskDetail }) {
         )}
       </section>
     </div>
+  );
+}
+
+function RunResult({ detail }: { detail: TaskDetail }) {
+  if (detail.row.activity !== 'finished') return null;
+  if (detail.row.workflow === 'review' && detail.task?.review)
+    return <ReviewView detail={detail} />;
+  const output = detail.run?.output;
+  const reported = detail.run?.outputs['implement'];
+  const corrected = detail.run?.outputs['correct'];
+  const text = typeof output === 'string' ? output : typeof reported === 'string' ? reported : '';
+  const correction = typeof corrected === 'string' ? corrected.trim() : '';
+  if (!text.trim() && !correction && !detail.task?.workspace) return null;
+  return (
+    <section className="card content-card architecture-report">
+      <div className="split">
+        <h2>{detail.task?.workspace ? 'Implementation result' : 'Run result'}</h2>
+        <Status value={detail.row.status} />
+      </div>
+      {detail.task?.workspace && (
+        <p>
+          Task branch <code>{detail.task.workspace.branch}</code>
+        </p>
+      )}
+      {detail.task?.validation && (
+        <p>
+          Validation {detail.task.validation.passed ? 'passed' : 'failed'}. See the Validation tab
+          for command results.
+        </p>
+      )}
+      {detail.task?.review && (
+        <p>
+          Review <Status value={detail.task.review.verdict} />
+        </p>
+      )}
+      {text && <ReportText text={text} />}
+      {correction && (
+        <>
+          <h3>Correction report</h3>
+          <ReportText text={correction} />
+        </>
+      )}
+    </section>
   );
 }
 
@@ -638,7 +678,7 @@ function Activity({ detail }: { detail: TaskDetail }) {
                       {stageName(attempt.stepId)}
                       {attempt.failure && <small>{attempt.failure.message}</small>}
                     </td>
-                    <td>{attempt.agent?.providerId ?? '—'}</td>
+                    <td>{attempt.providerLabel ?? attempt.agent?.providerId ?? '—'}</td>
                     <td>{attempt.attempt}</td>
                     <td>
                       <Status value={attempt.status} />
@@ -659,7 +699,7 @@ function Activity({ detail }: { detail: TaskDetail }) {
           {outputs.map(([step, value]) => (
             <details className="record" key={step}>
               <summary>{stageName(step)}</summary>
-              <pre tabIndex={0}>{pretty(value)}</pre>
+              <ReadableOutput value={value} />
             </details>
           ))}
           {archives?.data
@@ -669,7 +709,7 @@ function Activity({ detail }: { detail: TaskDetail }) {
                 <summary>
                   {stageName(archive.stepId)} · visit {archive.visit}
                 </summary>
-                <pre tabIndex={0}>{pretty(archive.data)}</pre>
+                <ReadableOutput value={archive.data} />
               </details>
             ))}
         </section>
@@ -861,13 +901,13 @@ function ValidationView({ detail }: { detail: TaskDetail }) {
           {failures.map((attempt) => (
             <details className="record" key={`${attempt.visit}-${attempt.attempt}`}>
               <summary>Validation failure · visit {attempt.visit}</summary>
-              <pre tabIndex={0}>{pretty(attempt.failure)}</pre>
+              <ReadableOutput value={attempt.failure} />
             </details>
           ))}
           {reports.map((record) => (
             <details className="record" key={record.visit}>
               <summary>Command output · visit {record.visit}</summary>
-              <pre tabIndex={0}>{pretty(record.data)}</pre>
+              <ReadableOutput value={record.data} />
             </details>
           ))}
         </>
@@ -892,7 +932,7 @@ function ReviewView({ detail }: { detail: TaskDetail }) {
         <h2>Review findings</h2>
         <Status value={review.verdict} />
       </div>
-      <p className="preserve">{review.summary}</p>
+      <ReportText text={review.summary} />
       {review.findings.length > 0 ? (
         <ul className="findings">
           {review.findings.map((finding, index) => (

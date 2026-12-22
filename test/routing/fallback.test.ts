@@ -80,6 +80,13 @@ describe('FallbackAgentProvider', () => {
         ),
       }),
     );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: 'text',
+        text: 'done by beta',
+        actualProviderId: 'beta',
+      }),
+    );
   });
 
   it.each(['TIMEOUT', 'PROVIDER_FAILURE', 'INVALID_RESPONSE', 'CANCELED'] as const)(
