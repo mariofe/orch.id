@@ -1,9 +1,179 @@
 import { useState, type SyntheticEvent } from 'react';
 
-import type { ModelSettings } from '../src/dashboard/types.js';
+import type { ModelSettings, Overview, WorkflowKind } from '../src/dashboard/types.js';
 import { api, Dialog, Icon, messageOf, Notice } from './ui.js';
 
 const OTHER = '\u0000other';
+
+type PhaseScope = 'defaults' | WorkflowKind;
+type PhaseRole = Overview['roles'][WorkflowKind][number];
+
+function PhaseDefaults({
+  settings,
+  roles,
+  onClose,
+  onSaved,
+}: {
+  settings: ModelSettings;
+  roles: Overview['roles'];
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [scope, setScope] = useState<PhaseScope>('defaults');
+  const [selected, setSelected] = useState<PhaseRole>('implementer');
+  const scopes = Object.keys(roles) as WorkflowKind[];
+  const phases = scope === 'defaults' ? [...new Set(Object.values(roles).flat())] : roles[scope];
+  const role = phases.includes(selected) ? selected : phases[0];
+  return (
+    <Dialog title="Phase defaults" onClose={onClose}>
+      <div className="form">
+        <p>
+          Set an agent and model for a phase. Project settings and individual task choices can
+          override these defaults.
+        </p>
+        <div className="form-row">
+          <label>
+            Workflow
+            <select
+              value={scope}
+              onChange={(event) => {
+                setScope(event.target.value as PhaseScope);
+              }}
+            >
+              <option value="defaults">All workflows</option>
+              {scopes.map((kind) => (
+                <option key={kind} value={kind}>
+                  {kind}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Phase
+            <select
+              value={role}
+              onChange={(event) => {
+                setSelected(event.target.value as PhaseRole);
+              }}
+            >
+              {phases.map((phase) => (
+                <option key={phase} value={phase}>
+                  {phase}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        {role && (
+          <PhaseDefaultForm
+            key={`${scope}:${role}`}
+            settings={settings}
+            scope={scope}
+            role={role}
+            onClose={onClose}
+            onSaved={onSaved}
+          />
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
+function PhaseDefaultForm({
+  settings,
+  scope,
+  role,
+  onClose,
+  onSaved,
+}: {
+  settings: ModelSettings;
+  scope: PhaseScope;
+  role: PhaseRole;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const saved = settings.phaseDefaults[scope];
+  const [agent, setAgent] = useState(saved?.agents?.[role] ?? '');
+  const [model, setModel] = useState(saved?.models?.[role] ?? '');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string>();
+  const providerId =
+    agent || (scope !== 'defaults' ? settings.phaseDefaults.defaults?.agents?.[role] : undefined);
+  const choices = settings.providers.find((provider) => provider.id === providerId)?.options ?? [];
+  async function submit(event: SyntheticEvent) {
+    event.preventDefault();
+    setSaving(true);
+    setError(undefined);
+    try {
+      await api('/models/phases', 'PUT', {
+        scope,
+        role,
+        agent: agent || null,
+        model: model.trim() || null,
+      });
+      onSaved();
+      onClose();
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <form className="form" onSubmit={(event) => void submit(event)}>
+      <div className="form-row">
+        <label>
+          Default agent
+          <select
+            value={agent}
+            onChange={(event) => {
+              setAgent(event.target.value);
+              setModel('');
+            }}
+          >
+            <option value="">Inherit agent</option>
+            {settings.providers.map((provider) => (
+              <option key={provider.id} value={provider.id}>
+                {provider.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Default model
+          <input
+            value={model}
+            placeholder="Inherit model"
+            list="phase-model-options"
+            maxLength={200}
+            onChange={(event) => {
+              setModel(event.target.value);
+            }}
+          />
+          <datalist id="phase-model-options">
+            {choices.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </datalist>
+        </label>
+      </div>
+      <p className="model-editor-file">
+        Saved in <code>{settings.configFile}</code>
+      </p>
+      {error && <Notice>{error}</Notice>}
+      <div className="dialog-actions">
+        <button type="button" className="button" onClick={onClose}>
+          Cancel
+        </button>
+        <button type="submit" className="button primary" disabled={saving}>
+          {saving ? 'Saving…' : 'Save default'}
+        </button>
+      </div>
+    </form>
+  );
+}
 
 /** A dropdown of the provider's models, the CLI default, and "Other…" for any name. */
 function ModelChoice({
@@ -173,12 +343,15 @@ function exampleConfig(settings: ModelSettings): string {
 /** Each agent's model, always visible in the top bar; click to change them. */
 export function ModelPills({
   settings,
+  roles,
   onChanged,
 }: {
   settings: ModelSettings | undefined;
+  roles: Overview['roles'] | undefined;
   onChanged: () => void;
 }) {
   const [editing, setEditing] = useState(false);
+  const [editingPhases, setEditingPhases] = useState(false);
   if (!settings) return null;
   return (
     <div className="model-pills" aria-label="Agent models">
@@ -207,6 +380,27 @@ export function ModelPills({
         );
       })}
       <RevealConfigButton settings={settings} />
+      {roles && (
+        <button
+          type="button"
+          className="button"
+          onClick={() => {
+            setEditingPhases(true);
+          }}
+        >
+          <Icon name="settings" size={14} /> Phase defaults
+        </button>
+      )}
+      {editingPhases && roles && (
+        <PhaseDefaults
+          settings={settings}
+          roles={roles}
+          onClose={() => {
+            setEditingPhases(false);
+          }}
+          onSaved={onChanged}
+        />
+      )}
       {editing && (
         <ModelEditor
           settings={settings}

@@ -1,4 +1,4 @@
-import type { WorkflowKind, WorkflowRole } from '../config/settings.js';
+import type { WorkflowKind, WorkflowRole, WorkflowSettings } from '../config/settings.js';
 import type { ProviderHealth } from '../core/agent/provider.js';
 import type { BenchmarkReport } from '../evaluation/report.js';
 import type { MemoryOperationInput, MemoryUpdate } from '../memory/updates.js';
@@ -137,6 +137,9 @@ export interface ModelSettings {
   }[];
   /** Models set for a role (`workflows.defaults` or one workflow). */
   roleModels: { scope: string; role: string; model: string }[];
+  phaseDefaults: Partial<
+    Record<'defaults' | WorkflowKind, Pick<WorkflowSettings, 'agents' | 'models'>>
+  >;
   /** Problems worth a warning: no file, or a provider without a model. */
   warnings: string[];
 }

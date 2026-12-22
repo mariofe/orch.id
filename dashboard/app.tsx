@@ -265,7 +265,7 @@ export function App() {
             )}
           </div>
           <div className="topbar-tools">
-            <ModelPills settings={models} onChanged={refresh} />
+            <ModelPills settings={models} roles={data?.roles} onChanged={refresh} />
             <ThemeControl />
             <div
               className="connection"

@@ -17,6 +17,60 @@ const readJson = async (file: string) =>
   JSON.parse(await readFile(file, 'utf8')) as { providers: Record<string, object> };
 
 describe('dashboard model settings', () => {
+  it('saves phase defaults and applies them to routing immediately', async () => {
+    const harnessHome = home();
+    const file = path.join(harnessHome, 'config.json');
+    const config = {
+      workflows: {
+        feature: { maxCorrections: 0, models: { planner: 'haiku' } },
+      },
+    };
+    await mkdir(harnessHome, { recursive: true });
+    await writeFile(file, JSON.stringify(config));
+    const container = cli(harnessHome, harnessHome, agents({}).providers, { config }).container;
+    const dashboard = new DashboardService(container);
+    const saved = await dashboard.setPhaseDefault(
+      'feature',
+      'implementer',
+      'claude-code',
+      'sonnet',
+    );
+    expect(saved.restartNeeded).toBe(false);
+    expect(saved.phaseDefaults.feature).toEqual({
+      agents: { implementer: 'claude-code' },
+      models: { planner: 'haiku', implementer: 'sonnet' },
+    });
+    expect(await readJson(file)).toEqual({
+      workflows: {
+        feature: {
+          maxCorrections: 0,
+          agents: { implementer: 'claude-code' },
+          models: { planner: 'haiku', implementer: 'sonnet' },
+        },
+      },
+    });
+    const route = () =>
+      container.router.route({
+        text: 'Implement a feature',
+        repository: harnessHome,
+        workflows: ['feature'],
+        checkAvailability: false,
+        classify: false,
+      });
+    expect((await route()).roles.find(({ role }) => role === 'implementer')).toMatchObject({
+      preferred: 'claude-code',
+      model: 'sonnet',
+    });
+    await expect(dashboard.setPhaseDefault('quick', 'planner', null, null)).rejects.toThrow(
+      'not a phase',
+    );
+    await dashboard.setPhaseDefault('feature', 'implementer', null, null);
+    expect(await readJson(file)).toEqual(config);
+    expect((await route()).roles.find(({ role }) => role === 'implementer')?.preferred).toBe(
+      'codex',
+    );
+  });
+
   it('warns when there is no config file, so every agent runs on its CLI default', async () => {
     const harnessHome = home();
     const dashboard = new DashboardService(

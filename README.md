@@ -56,6 +56,9 @@ Check it, without spending tokens:
   `providers.<id>.model` into the config file (keeping everything else in it) and uses
   it for new tasks right away, no restart. The folder button next to the models shows
   the file in Finder (Explorer, or your file manager on Linux).
+- **Phase defaults** in the dashboard top bar sets an agent and model for a
+  phase, across all workflows or for one workflow. Changes apply to new tasks
+  immediately. Project settings and per-task selections can override them.
 
 To spend more only where it matters, set models per role (`workflows.<kind>.models`,
 e.g. `"feature": { "models": { "reviewer": "opus" } }`), per project

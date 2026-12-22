@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { z } from 'zod';
 
-import { WORKFLOW_KINDS, WorkflowSettingsSchema } from '../config/settings.js';
+import { WORKFLOW_KINDS, WORKFLOW_ROLES, WorkflowSettingsSchema } from '../config/settings.js';
 import { HarnessError } from '../core/errors.js';
 import { MemoryOperationSchema } from '../memory/updates.js';
 import { DashboardError, type DashboardService } from './service.js';
@@ -236,6 +236,17 @@ async function api(
   if (resource === 'models' && id === 'reveal' && action === undefined && method === 'POST') {
     await service.revealConfig();
     return ok({ revealed: true });
+  }
+  if (resource === 'models' && id === 'phases' && action === undefined && method === 'PUT') {
+    const input = z
+      .strictObject({
+        scope: z.enum(['defaults', ...WORKFLOW_KINDS]),
+        role: z.enum(WORKFLOW_ROLES),
+        agent: z.string().max(100).nullable(),
+        model: z.string().max(200).nullable(),
+      })
+      .parse(await body(request));
+    return ok(await service.setPhaseDefault(input.scope, input.role, input.agent, input.model));
   }
   if (resource === 'models' && id && action === undefined && method === 'PUT')
     return ok(

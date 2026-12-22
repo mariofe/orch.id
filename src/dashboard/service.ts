@@ -14,6 +14,8 @@ import {
   ROLES_OF,
   WORKFLOW_KINDS,
   WorkflowSettingsSchema,
+  type WorkflowKind,
+  type WorkflowRole,
 } from '../config/settings.js';
 import type { ConfiguredProviderId, Container } from '../container.js';
 import { ContextSanitizer } from '../context/sanitize.js';
@@ -30,6 +32,7 @@ import {
   parseModelName,
   revealCommand,
   writeProviderModel,
+  writeRoleDefaults,
 } from './model-config.js';
 import type { WorkflowEvent } from '../orchestration/events.js';
 import { isTerminal } from '../orchestration/state-machine.js';
@@ -312,6 +315,49 @@ export class DashboardService {
     return this.modelSettings();
   }
 
+  async setPhaseDefault(
+    scope: 'defaults' | WorkflowKind,
+    role: WorkflowRole,
+    agent: string | null,
+    input: unknown,
+  ): Promise<ModelSettings> {
+    if (scope !== 'defaults' && !ROLES_OF[scope].includes(role))
+      throw new DashboardError(400, `${role} is not a phase of ${scope}`);
+    const provider = agent === null ? undefined : this.container.agents.find(agent);
+    if (agent !== null && (!provider || agent.startsWith('fallback-')))
+      throw new DashboardError(400, `Unknown agent "${agent}"`);
+    try {
+      const model = parseModelName(input);
+      const allowed = provider?.capabilities.models;
+      if (model !== null && allowed && !allowed.includes(model))
+        throw new ModelConfigError(
+          400,
+          `${agent ?? 'The agent'} accepts only: ${allowed.join(', ')}`,
+        );
+      await writeRoleDefaults(this.#configFile(), scope, role, agent, model);
+      const current = (
+        await loadConfigWithSources({
+          home: this.container.home,
+          ...(this.#configPath !== undefined && { configPath: this.#configPath }),
+        })
+      ).config.workflows[scope];
+      let settings = { ...this.container.config.workflows[scope] };
+      for (const field of ['agents', 'models'] as const) {
+        const { [field]: previous, ...otherSettings } = settings;
+        const { [role]: _removed, ...inherited } = previous ?? {};
+        const resolved = current?.[field]?.[role];
+        const values = resolved === undefined ? inherited : { ...previous, [role]: resolved };
+        settings =
+          Object.keys(values).length === 0 ? otherSettings : { ...settings, [field]: values };
+      }
+      this.container.config.workflows[scope] = settings;
+    } catch (error) {
+      if (error instanceof ModelConfigError) throw new DashboardError(error.status, error.message);
+      throw error;
+    }
+    return this.modelSettings();
+  }
+
   /** Shows the config file (or its folder) in the system file manager. */
   async revealConfig(): Promise<void> {
     const file = this.#configFile();
@@ -383,8 +429,18 @@ export class DashboardService {
           model,
         })),
       );
+    const phaseDefaults = (c: HarnessConfig): ModelSettings['phaseDefaults'] =>
+      Object.fromEntries(
+        (['defaults', ...WORKFLOW_KINDS] as const).map((scope) => [
+          scope,
+          {
+            agents: c.workflows[scope]?.agents ?? {},
+            models: c.workflows[scope]?.models ?? {},
+          },
+        ]),
+      );
     const models = (c: HarnessConfig) =>
-      JSON.stringify([ids.map((id) => c.providers[id].model ?? null), roleModels(c)]);
+      JSON.stringify([ids.map((id) => c.providers[id].model ?? null), phaseDefaults(c)]);
     const shown = this.#displayPath(file);
     const warnings: string[] = [];
     if (!exists && this.#configPath === undefined) {
@@ -403,6 +459,7 @@ export class DashboardService {
       restartNeeded: config !== undefined && models(config) !== models(running),
       providers,
       roleModels: roleModels(current),
+      phaseDefaults: phaseDefaults(current),
       warnings,
     };
   }

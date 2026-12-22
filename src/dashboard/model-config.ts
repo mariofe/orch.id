@@ -2,9 +2,10 @@ import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { HarnessConfigSchema } from '../config/config.js';
-import { ModelNameSchema } from '../config/settings.js';
+import { ModelNameSchema, type WorkflowKind, type WorkflowRole } from '../config/settings.js';
 import { HarnessError } from '../core/errors.js';
 import { writeFileAtomic } from '../persistence/atomic-file.js';
+import { FileLeases, StoreError } from '../persistence/record-store.js';
 
 export class ModelConfigError extends HarnessError {
   constructor(
@@ -44,6 +45,72 @@ export async function writeProviderModel(
   providerId: string,
   model: string | null,
 ): Promise<void> {
+  await updateConfig(file, (raw) => {
+    const providers = object(raw['providers']);
+    const settings = { ...object(providers[providerId]) };
+    if (model === null) delete settings['model'];
+    else settings['model'] = model;
+    return withBlock(raw, 'providers', withBlock(providers, providerId, settings));
+  });
+}
+
+export async function writeRoleDefaults(
+  file: string,
+  scope: 'defaults' | WorkflowKind,
+  role: WorkflowRole,
+  agent: string | null,
+  model: string | null,
+): Promise<void> {
+  await updateConfig(file, (raw) => {
+    const workflows = object(raw['workflows']);
+    let settings = { ...object(workflows[scope]) };
+    for (const [field, value] of [
+      ['agents', agent],
+      ['models', model],
+    ] as const) {
+      const entries = object(settings[field]);
+      const { [role]: _removed, ...inherited } = entries;
+      settings = withBlock(
+        settings,
+        field,
+        value === null ? inherited : { ...entries, [role]: value },
+      );
+    }
+    return withBlock(raw, 'workflows', withBlock(workflows, scope, settings));
+  });
+}
+
+function object(value: unknown): Record<string, unknown> {
+  return isObject(value) ? value : {};
+}
+
+function withBlock(raw: Record<string, unknown>, key: string, value: Record<string, unknown>) {
+  if (Object.keys(value).length > 0) return { ...raw, [key]: value };
+  const { [key]: _removed, ...remaining } = raw;
+  return remaining;
+}
+
+async function updateConfig(
+  file: string,
+  update: (raw: Record<string, unknown>) => Record<string, unknown>,
+): Promise<void> {
+  const leases = new FileLeases(path.join(path.dirname(file), '.orch-id-config-locks'));
+  const lease = await leases.acquire('edit').catch((error: unknown) => {
+    if (error instanceof StoreError && error.code === 'LEASE_HELD')
+      throw new ModelConfigError(409, 'Configuration is being edited. Try saving again.');
+    throw error;
+  });
+  try {
+    await editConfig(file, update);
+  } finally {
+    await lease.release();
+  }
+}
+
+async function editConfig(
+  file: string,
+  update: (raw: Record<string, unknown>) => Record<string, unknown>,
+): Promise<void> {
   let raw: Record<string, unknown> = {};
   const text = await readFile(file, 'utf8').catch((error: unknown) => {
     if (isObject(error) && error['code'] === 'ENOENT') return undefined;
@@ -64,26 +131,7 @@ export async function writeProviderModel(
     }
     raw = parsed;
   }
-  // Keys keep their order, so the file reads as before apart from the model.
-  const withModel = (value: unknown): Record<string, unknown> => {
-    const settings = isObject(value) ? value : {};
-    const kept = Object.entries(settings).filter(([key]) => key !== 'model');
-    if (model === null) return Object.fromEntries(kept);
-    return 'model' in settings
-      ? Object.fromEntries(Object.entries(settings).map(([k, v]) => [k, k === 'model' ? model : v]))
-      : { ...settings, model };
-  };
-  const current = isObject(raw['providers']) ? raw['providers'] : {};
-  const entries = Object.entries(current).map(([id, value]): [string, unknown] =>
-    id === providerId ? [id, withModel(value)] : [id, value],
-  );
-  if (!(providerId in current)) entries.push([providerId, withModel(undefined)]);
-  const providers = Object.fromEntries(
-    entries.filter(([, value]) => !isObject(value) || Object.keys(value).length > 0),
-  );
-  const next: Record<string, unknown> = { ...raw, providers };
-  if (Object.keys(providers).length === 0) delete next['providers'];
-
+  const next = update(raw);
   const valid = HarnessConfigSchema.safeParse(next);
   if (!valid.success) {
     const issue = valid.error.issues[0];
