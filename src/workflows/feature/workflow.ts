@@ -348,28 +348,16 @@ function buildDevelopmentWorkflow<TOutput>(
     run: async (ctx): Promise<ChangeSnapshot> => {
       const workspace = requireWorkspace(ctx);
       const round = ctx.visits('snapshot');
-      const before = await workspaces.snapshot(workspace.taskId);
       const correction =
         round > 1
           ? ctx.output({ id: 'prepare-correction', outputSchema: CorrectionRequestSchema })
           : undefined;
-      const report =
-        round > 1
-          ? ctx.output({ id: 'correct', outputSchema: z.string() })
-          : ctx.output({ id: 'implement', outputSchema: z.string() });
       await workspaces.commit(
         workspace.taskId,
         commitMessage({
-          taskId: workspace.taskId,
           title: ctx.input.title,
           requirements: ctx.input.requirements,
-          round,
-          plan: variant.plan
-            ? ctx.output({ id: 'plan', outputSchema: ImplementationPlanSchema })
-            : undefined,
-          report,
-          correction,
-          files: round > 1 ? changedSince(ctx.output(SNAPSHOT_REF), before) : before.files,
+          correctionSource: correction?.source,
         }),
         { author },
       );
@@ -607,36 +595,6 @@ function buildDevelopmentWorkflow<TOutput>(
 }
 
 const VALIDATE_REF = { id: 'validate', outputSchema: ValidationRunReportSchema } as const;
-const SNAPSHOT_REF = { id: 'snapshot', outputSchema: ChangeSnapshotSchema } as const;
-
-/** Files whose change against the base differs from the previous round's. */
-function changedSince(
-  previous: ChangeSnapshot | undefined,
-  current: WorkingSnapshot,
-): WorkingSnapshot['files'] {
-  const key = (f: {
-    path: string;
-    status: string;
-    additions: number | null;
-    deletions: number | null;
-  }) => `${f.path}\0${f.status}\0${String(f.additions)}\0${String(f.deletions)}`;
-  const before = new Set((previous?.files ?? []).map(key));
-  const paths = new Set(current.files.map((f) => f.path));
-  return [
-    ...current.files.filter((f) => !before.has(key(f))),
-    // Files the correction reverted to the base no longer appear in the diff.
-    ...(previous?.files ?? [])
-      .filter((f) => !paths.has(f.path))
-      .map((f) => ({
-        ...f,
-        status: 'modified' as const,
-        additions: null,
-        deletions: null,
-        binary: false,
-      })),
-  ];
-}
-
 /** The criteria a review is checked against: given ones, else the planner's, else none. */
 function criteriaOf(
   ctx: WorkflowContext<FeatureInput>,

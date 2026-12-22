@@ -185,8 +185,7 @@ describe('dashboard task and project integration', () => {
           expect(await repo.sh(['branch', '--show-current'])).toBe(
             `feature/update-greeting-${branchHash(row.taskId)}`,
           );
-          // The task's work is one commit with a descriptive message.
-          expect(await repo.sh(['log', '-1', '--format=%B'])).toContain('M src/greet.mjs');
+          expect((await repo.sh(['log', '-1', '--format=%B'])).trimEnd()).toBe('Update greeting');
         }
       } finally {
         unsubscribe();

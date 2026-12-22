@@ -27,7 +27,9 @@ software-development workflows across repositories.
 > often the most capable and most expensive one, and can use up your plan's tokens
 > quickly. Set a model per provider before your first task.
 
-Create `~/.codexclaude-harness/config.json` (or `$HARNESS_HOME/config.json`):
+For a new installation, create `~/.orch.id/config.json` (or
+`$HARNESS_HOME/config.json`). Existing installations keep using their current
+data directory until it is migrated.
 
 ```json
 {
@@ -135,7 +137,7 @@ run them yourself: the dashboard never pulls, pushes or switches branches.
 Live browser-run log lines are held by the dashboard process. Saved outputs
 and attempt history come from the harness store, including runs started by
 the CLI. Benchmarks compares saved results under `$HARNESS_HOME/benchmarks`
-(default `~/.codexclaude-harness/benchmarks`).
+(default `~/.orch.id/benchmarks`).
 
 The theme selector offers System, Light, and Dark and saves your choice in
 the browser. Usage and task details show estimated context tokens left per
@@ -256,7 +258,7 @@ Settings come from these layers. Later layers win, field by field:
    independent critique by default. It returns any remaining concerns with the
    proposal. Set `workflows.architect.maxRevisions` or pass `--max-revisions` to
    allow further rounds.
-2. **Global** `~/.codexclaude-harness/config.json` (or `$HARNESS_HOME/config.json`),
+2. **Global** `~/.orch.id/config.json` (or `$HARNESS_HOME/config.json`),
    then a file passed with `--config <path>`. These may set anything below.
 3. **Project** `.harness/config.json` in the repository: the `workflows` block, and
    a restricted `routing` block (keyword rules, per-category settings, fallbacks,
@@ -526,7 +528,7 @@ Config (global `config.json`):
 { "workspaces": { "root": "/path/outside/repos" } }
 ```
 
-The default root is `~/.codexclaude-harness/worktrees`. To name task branches by task
+The default root is `~/.orch.id/worktrees`. To name task branches by task
 id instead (`harness/<task>`, the old naming), set `"branchPrefix": "harness/"`.
 
 ### Validation
@@ -604,7 +606,7 @@ const fix = step.agent({
 
 Each command result has the command, exit code, duration, status, the relevant error
 output (filtered and truncated), parsed diagnostics, and the path to the full log.
-Logs default to `~/.codexclaude-harness/validation-logs`. Commands you write in your
+Logs default to `~/.orch.id/validation-logs`. Commands you write in your
 own code can use `ValidationPlan.fromCode([...])` directly.
 
 ### Context management
@@ -643,7 +645,7 @@ AGENTS.md/CLAUDE.md. See [docs/project-memory.md](docs/project-memory.md).
 
 ### Task state, resuming and compaction
 
-Runs checkpoint to disk (`~/.codexclaude-harness/state`) with atomic, checksummed
+Runs checkpoint to disk (`~/.orch.id/state`) with atomic, checksummed
 writes and backup recovery. An interrupted run (crash, killed process, lost
 approval) resumes with `engine.resume(workflow, runId)`, or
 `resumeFeatureWorkflow(deps, { taskId, validationPlan })`, without repeating

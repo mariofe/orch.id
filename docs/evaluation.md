@@ -219,7 +219,7 @@ hidden files. Its verdicts are **supplementary**:
 
 ## Output
 
-The results directory (default `~/.codexclaude-harness/benchmarks/<suite>-<time>`)
+The results directory (default `~/.orch.id/benchmarks/<suite>-<time>`)
 holds:
 
 - `results.json`: settings, environment (harness, Node, provider versions), baselines

@@ -7,7 +7,7 @@ compacted into a fresh session instead of growing without limit.
 ## Where state lives
 
 Everything is stored outside repositories, under `persistence.directory`. The default
-is `~/.codexclaude-harness/state`:
+is `~/.orch.id/state`:
 
 | Path                                 | What                                                                             |
 | ------------------------------------ | -------------------------------------------------------------------------------- |

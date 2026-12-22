@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+import { describe, expect, it, vi } from 'vitest';
 
 import {
+  defaultHarnessHome,
   formatDuration,
   mergeJson,
   parseDuration,
@@ -9,6 +14,25 @@ import {
   WorkflowsSettingsSchema,
 } from '../../src/config/settings.js';
 import { ProjectConfigSchema } from '../../src/validation/project-config.js';
+
+it('uses the orch.id directory for fresh installs and preserves existing data', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'orch-id-home-'));
+  const homedir = vi.spyOn(os, 'homedir').mockReturnValue(home);
+  try {
+    const current = path.join(home, '.orch.id');
+    const legacy = path.join(home, '.codexclaude-harness');
+    expect(defaultHarnessHome({})).toBe(current);
+    await mkdir(legacy);
+    expect(defaultHarnessHome({})).toBe(legacy);
+    await mkdir(current);
+    expect(defaultHarnessHome({})).toBe(current);
+    const override = path.join(home, 'override');
+    expect(defaultHarnessHome({ HARNESS_HOME: override })).toBe(override);
+  } finally {
+    homedir.mockRestore();
+    await rm(home, { recursive: true, force: true });
+  }
+});
 
 describe('resolveWorkflowSettings', () => {
   it('starts from built-in defaults per workflow', () => {

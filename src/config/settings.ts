@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -10,7 +11,7 @@ import { HarnessError } from '../core/errors.js';
  * correction and revision limits, and validation selection. They come from
  * up to three layers, later ones winning field by field:
  *
- * 1. configuration files (global `~/.codexclaude-harness/config.json`, then
+ * 1. configuration files (global `~/.orch.id/config.json`, then
  *    `--config <file>`), under `workflows`;
  * 2. the project, `.harness/config.json` under `workflows` in the repository;
  * 3. the execution: command-line flags.
@@ -267,12 +268,16 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** `HARNESS_HOME`, else `~/.codexclaude-harness`: data and the global config live here. */
+/** `HARNESS_HOME`, else `~/.orch.id`: data and the global config live here. */
 export function defaultHarnessHome(env: NodeJS.ProcessEnv = process.env): string {
   const fromEnv = env['HARNESS_HOME'];
-  return fromEnv !== undefined && fromEnv !== ''
-    ? path.resolve(fromEnv)
-    : path.join(os.homedir(), '.codexclaude-harness');
+  if (fromEnv !== undefined && fromEnv !== '') return path.resolve(fromEnv);
+  const home = os.homedir();
+  const current = path.join(home, '.orch.id');
+  // Saved runs can contain absolute worktree paths. Keep existing data in
+  // place until the checkout and data directories can be migrated together.
+  const legacy = path.join(home, '.codexclaude-harness');
+  return !existsSync(current) && existsSync(legacy) ? legacy : current;
 }
 
 /** Parses `20m`, `90s`, `1h30m`, `500ms` or plain milliseconds. */

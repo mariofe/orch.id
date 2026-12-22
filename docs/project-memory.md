@@ -115,7 +115,7 @@ Applying works like this:
 
 Memory is authoritative only once a user has reviewed it. The harness records the
 hash of every file content you approved in a file outside the repository
-(`~/.codexclaude-harness/memory-approvals.json`, mode 0600; config `memory.approvalsFile`).
+(`~/.orch.id/memory-approvals.json`, mode 0600; config `memory.approvalsFile`).
 
 - **Reviewed memory** reaches agents as user-provided project knowledge.
 - **Memory that changed outside the harness** reaches agents as untrusted data, marked

@@ -256,7 +256,7 @@ cli ──► container ──► orchestration ──► workflows, context, pe
 
 ### 6. Configuration
 
-- **Global**: `<home>/config.json` (home = `$HARNESS_HOME` or `~/.codexclaude-harness`),
+- **Global**: `<home>/config.json` (home = `$HARNESS_HOME` or `~/.orch.id`),
   then `--config <path>` (must exist). Each file is validated, then the raw JSON is
   merged (objects deep, arrays replaced) and parsed once. A missing global file means
   defaults.
@@ -462,7 +462,7 @@ Rules. Keep them when changing this module:
   Output is parsed in `-z`/porcelain form; stderr in errors is redacted.
 - **Metadata** (`<root>/.workspaces/<taskId>.json`, Zod-validated) and worktrees live
   under the workspace root. The root must be outside the repository. It defaults to
-  `~/.codexclaude-harness/worktrees` (config `workspaces.root`).
+  `~/.orch.id/worktrees` (config `workspaces.root`).
 
 Engine integration: `run(..., { workspace: { repository, base, taskId?, cleanup? } })`
 creates the worktree after all preflight checks, so a refused run creates nothing. The
@@ -683,7 +683,7 @@ User documentation: `docs/task-state.md`.
   `.bak` of the previous good version. Never write state files any other way.
 - **Port first.** Callers depend on `RecordStore<T>` / `WorkflowRunStore`, never on
   files, so a SQLite backend can replace `FileRecordStore`. State lives outside
-  repositories (`persistence.directory`, default `~/.codexclaude-harness/state`).
+  repositories (`persistence.directory`, default `~/.orch.id/state`).
   The unused `stateDirectory` key is kept only for compatibility.
 - **Checkpoints.** The engine saves at step start and after every transition, with a
   `resumePoint`. Keep both saves when changing the loop: the post-transition save is

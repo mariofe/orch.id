@@ -59,7 +59,7 @@ export const HarnessConfigSchema = z.strictObject({
     .strictObject({
       /**
        * Where task worktrees and their records live. Must be outside every
-       * target repository. Default: ~/.codexclaude-harness/worktrees.
+       * target repository. Default: ~/.orch.id/worktrees.
        */
       root: z.string().min(1).optional(),
       /**
@@ -92,9 +92,9 @@ export const HarnessConfigSchema = z.strictObject({
     .prefault({}),
   validation: z
     .strictObject({
-      /** Complete validation logs. Default: ~/.codexclaude-harness/validation-logs. */
+      /** Complete validation logs. Default: ~/.orch.id/validation-logs. */
       logDirectory: z.string().min(1).optional(),
-      /** Approved repository command sets. Default: ~/.codexclaude-harness/trusted-validation.json. */
+      /** Approved repository command sets. Default: ~/.orch.id/trusted-validation.json. */
       trustFile: z.string().min(1).optional(),
       /** Limits of the filtered output given to agents, per command. */
       maxOutputLines: z.number().int().min(10).max(1000).default(60),
@@ -123,7 +123,7 @@ export const HarnessConfigSchema = z.strictObject({
         .default({}),
       /** Characters per token for the estimate (lower = more conservative). */
       charsPerToken: z.number().min(1).max(10).default(3.5),
-      /** Project knowledge notes. Default: ~/.codexclaude-harness/knowledge. */
+      /** Project knowledge notes. Default: ~/.orch.id/knowledge. */
       knowledgeDirectory: z.string().min(1).optional(),
       /** When a continued agent session is replaced by a compacted summary. */
       compaction: CompactionConfigSchema.prefault({}),
@@ -133,7 +133,7 @@ export const HarnessConfigSchema = z.strictObject({
     .strictObject({
       /**
        * Run checkpoints, task state and archives (outside repositories).
-       * Default: ~/.codexclaude-harness/state. `memory` would make runs vanish
+       * Default: ~/.orch.id/state. `memory` would make runs vanish
        * with the process (tests, experiments).
        */
       directory: z.string().min(1).optional(),
@@ -142,7 +142,7 @@ export const HarnessConfigSchema = z.strictObject({
     .prefault({}),
   memory: z
     .strictObject({
-      /** Records of reviewed memory contents. Default: ~/.codexclaude-harness/memory-approvals.json. */
+      /** Records of reviewed memory contents. Default: ~/.orch.id/memory-approvals.json. */
       approvalsFile: z.string().min(1).optional(),
       /** Provider for the read-only project inspection. */
       initAgent: z.string().min(1).default('claude-code'),

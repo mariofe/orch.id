@@ -174,7 +174,7 @@ Examples:
   $ harness bench check suite.json --trust
   $ harness bench run suite.json -n 5
   $ harness bench run suite.json -s single-agent-validated,full-workflow -t fix-sub --seed 3
-  $ harness bench report ~/.codexclaude-harness/benchmarks/my-suite-20261218-101500`,
+  $ harness bench report ~/.orch.id/benchmarks/my-suite-20261218-101500`,
     )
     .action(
       async (

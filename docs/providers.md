@@ -27,7 +27,7 @@ CLI's auth-status command. It never sends a prompt. It checks that:
 
 It exits with a non-zero code if any provider is unavailable.
 
-## Configuration (`~/.codexclaude-harness/config.json` or `--config`)
+## Configuration (`~/.orch.id/config.json` or `--config`)
 
 ```json
 {

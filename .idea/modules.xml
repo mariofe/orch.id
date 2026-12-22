@@ -2,7 +2,7 @@
 <project version="4">
   <component name="ProjectModuleManager">
     <modules>
-      <module fileurl="file://$PROJECT_DIR$/.idea/codexclaude-harness.iml" filepath="$PROJECT_DIR$/.idea/codexclaude-harness.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/orch.id.iml" filepath="$PROJECT_DIR$/.idea/orch.id.iml" />
     </modules>
   </component>
 </project>

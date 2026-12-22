@@ -74,20 +74,20 @@ describe('listDirectory', () => {
 describe('searchRepositories', () => {
   it('finds repositories by folder name, best matches first', async () => {
     await repo('work/harness');
-    await repo('WebstormProjects/codexclaude-harness');
+    await repo('WebstormProjects/coding-agent-harness');
     await repo('a/b/c/harness-old', true);
     await repo('other/unrelated');
     const { results, truncated } = await searchRepositories('harness', [home]);
     expect(results.map((r) => path.relative(home, r.path))).toEqual([
       path.join('work', 'harness'),
       path.join('a', 'b', 'c', 'harness-old'),
-      path.join('WebstormProjects', 'codexclaude-harness'),
+      path.join('WebstormProjects', 'coding-agent-harness'),
     ]);
     expect(truncated).toBe(false);
     // Separators and case don't matter; loose matches come last.
-    expect((await searchRepositories('Codex Claude', [home])).results).toHaveLength(1);
-    expect((await searchRepositories('cch', [home])).results.map((r) => r.name)).toEqual([
-      'codexclaude-harness',
+    expect((await searchRepositories('Coding Agent', [home])).results).toHaveLength(1);
+    expect((await searchRepositories('cah', [home])).results.map((r) => r.name)).toEqual([
+      'coding-agent-harness',
     ]);
     expect((await searchRepositories('  ', [home])).results).toEqual([]);
   });

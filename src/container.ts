@@ -107,7 +107,7 @@ export interface ContainerOverrides {
   readonly archive?: RecordStore<ArchivedOutput>;
   /** Absolute directory for task worktrees (overrides config). */
   readonly workspaceRoot?: string;
-  /** Base directory for harness data outside repositories. Default ~/.codexclaude-harness. */
+  /** Base directory for harness data outside repositories. Default ~/.orch.id. */
   readonly harnessHome?: string;
   readonly validationTrust?: ValidationTrustStore;
   readonly knowledge?: ProjectKnowledgeStore;

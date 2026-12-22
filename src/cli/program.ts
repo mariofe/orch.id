@@ -57,7 +57,7 @@ Examples:
   $ harness status                                 active and completed tasks
   $ harness diff <task>  /  resume <task>  /  cancel <task>
 
-Configuration (later wins): ~/.codexclaude-harness/config.json (or $HARNESS_HOME), --config <file>,
+Configuration (later wins): ~/.orch.id/config.json (or $HARNESS_HOME), --config <file>,
 the repository's .harness/config.json ("workflows"), then command-line flags.`;
 
 export function createProgram(deps: ProgramDependencies): Command {

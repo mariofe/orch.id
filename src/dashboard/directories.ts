@@ -211,7 +211,7 @@ function normalize(text: string): string {
   return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 }
 
-/** Exact, prefix and substring matches rank above loose ones ("cch" → "codexclaude-harness"). 0: no match. */
+/** Exact, prefix and substring matches rank above loose ones ("cah" → "coding-agent-harness"). 0: no match. */
 function matchScore(name: string, needle: string): number {
   if (name === needle) return 4;
   if (name.startsWith(needle)) return 3;

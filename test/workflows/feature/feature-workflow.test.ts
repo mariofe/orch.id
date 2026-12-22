@@ -285,15 +285,8 @@ describe('feature-development workflow (end to end, mock agents, real git and va
     expect(output.headCommit).toBe(await repo.sh(['rev-parse', 'harness/greet']));
     expect(await repo.sh(['show', 'harness/greet:src/greet.mjs'])).toBe(GOOD.trimEnd());
     expect(await repo.sh(['status', '--porcelain'])).toBe('');
-    // A real description, not "harness task (round 1)".
     expect((await repo.sh(['log', '-1', '--format=%B', 'harness/greet'])).trimEnd()).toBe(
-      [
-        'Greet by name',
-        PLAN.summary,
-        SELF_ASSESSMENT,
-        'M src/greet.mjs (+2/-2)',
-        'Task: greet',
-      ].join('\n\n'),
+      'Greet by name',
     );
     expect(await repo.sh(['rev-parse', 'main'])).toBe(base);
 
