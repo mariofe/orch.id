@@ -331,6 +331,7 @@ export function NewTask({
   modelSettings,
   preset,
   projectId,
+  initialRequirements,
   onClose,
   onCreated,
 }: {
@@ -338,6 +339,8 @@ export function NewTask({
   modelSettings: ModelSettings | undefined;
   preset: WorkflowKind | undefined;
   projectId: string;
+  /** Prefills the request, e.g. with an architect run's implementation prompt. */
+  initialRequirements?: string | undefined;
   onClose: () => void;
   onCreated: (row: TaskRow) => void;
 }) {
@@ -346,7 +349,7 @@ export function NewTask({
   const [selectedProject, setSelectedProject] = useState(() =>
     editable.some(({ id }) => id === projectId) ? projectId : (editable[0]?.id ?? ''),
   );
-  const [requirements, setRequirements] = useState('');
+  const [requirements, setRequirements] = useState(initialRequirements ?? '');
   const [checkout, setCheckout] = useState('default');
   const [kind, setKind] = useState<TaskRequest['workflow']>(preset ?? 'auto');
   const writes = kind !== 'architect' && kind !== 'review';

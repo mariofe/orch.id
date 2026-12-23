@@ -1,12 +1,18 @@
+import { useState } from 'react';
+
 import type { TaskDetail } from '../src/dashboard/types.js';
 import { ReportText } from './readable-output.js';
+import { Icon } from './ui.js';
 
 export function ArchitectureReport({
   report,
+  implement,
 }: {
   report: NonNullable<TaskDetail['architecture']>;
+  /** Starts a feature task with the suggested prompt (the person reviews it first). */
+  implement?: (prompt: string) => void;
 }) {
-  const { proposal, critique, accepted } = report;
+  const { proposal, critique, accepted, outcome } = report;
   return (
     <article className="card content-card architecture-report" aria-label="Architecture proposal">
       <h2>{proposal.title}</h2>
@@ -85,7 +91,7 @@ export function ArchitectureReport({
       )}
       {critique && (
         <>
-          <h3>Latest critique</h3>
+          <h3>Independent critique of this proposal</h3>
           <p className="preserve">
             {accepted !== null && <strong>{accepted ? 'Accepted. ' : 'Concerns remain. '}</strong>}
             {critique.summary}
@@ -105,6 +111,91 @@ export function ArchitectureReport({
           )}
         </>
       )}
+      {outcome && <FinalSolution outcome={outcome} implement={implement} />}
     </article>
+  );
+}
+
+/** Last on the page: which solution is final, and a prompt to implement it. */
+function FinalSolution({
+  outcome,
+  implement,
+}: {
+  outcome: NonNullable<NonNullable<TaskDetail['architecture']>['outcome']>;
+  implement: ((prompt: string) => void) | undefined;
+}) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <section className="final-solution" aria-label="Final solution">
+      <h3>Final solution</h3>
+      <p className={`final-headline ${outcome.status}`}>
+        <Icon name={outcome.status === 'accepted' ? 'check' : 'alert'} size={16} />
+        <strong>{outcome.headline}</strong>
+      </p>
+      {outcome.requiredChanges.length > 0 && (
+        <>
+          <h4>Required changes</h4>
+          <ul>
+            {outcome.requiredChanges.map((change, index) => (
+              <li key={index}>{change}</li>
+            ))}
+          </ul>
+        </>
+      )}
+      {outcome.optionalChanges.length > 0 && (
+        <>
+          <h4>Worth considering</h4>
+          <ul>
+            {outcome.optionalChanges.map((change, index) => (
+              <li key={index}>{change}</li>
+            ))}
+          </ul>
+        </>
+      )}
+      {outcome.openQuestions.length > 0 && (
+        <>
+          <h4>Decide before implementing</h4>
+          <ul>
+            {outcome.openQuestions.map((question, index) => (
+              <li key={index}>{question}</li>
+            ))}
+          </ul>
+        </>
+      )}
+      <h4>Suggested prompt for the implementation</h4>
+      <pre className="suggested-prompt">{outcome.implementationPrompt}</pre>
+      <div className="final-actions">
+        <button
+          type="button"
+          className="button"
+          onClick={() => {
+            void navigator.clipboard.writeText(outcome.implementationPrompt).then(
+              () => {
+                setCopied(true);
+                setTimeout(() => {
+                  setCopied(false);
+                }, 1500);
+              },
+              () => {
+                setCopied(false);
+              },
+            );
+          }}
+        >
+          <Icon name="copy" size={14} /> {copied ? 'Copied' : 'Copy prompt'}
+        </button>
+        {implement && (
+          <button
+            type="button"
+            className="button primary"
+            onClick={() => {
+              implement(outcome.implementationPrompt);
+            }}
+          >
+            <Icon name="play" size={14} /> Start feature task with it
+          </button>
+        )}
+      </div>
+    </section>
   );
 }

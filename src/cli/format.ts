@@ -2,6 +2,8 @@ import { formatDuration } from '../config/settings.js';
 import type { WorkflowRunResult } from '../orchestration/orchestrator.js';
 import type { WorkflowRunState } from '../persistence/run-store.js';
 import type { ChangeSet } from '../workspace/changes.js';
+import { architectOutcome } from '../workflows/architect/outcome.js';
+import { developmentOutcome, reviewConclusion } from '../workflows/feature/outcome.js';
 import type { ArchitectResult } from '../workflows/architect/schemas.js';
 import type { FeatureResult, Review } from '../workflows/feature/schemas.js';
 import type { FeatureTaskState } from '../workflows/feature/task-state.js';
@@ -32,10 +34,20 @@ export function formatDevelopmentSuccess(
     `  Validation   ${o.validation ? `passed (${o.validation.results.map((r) => r.id).join(', ')})` : 'not run'}`,
   ];
   if (o.review)
-    lines.push(`  Review       ${o.review.verdict}: ${firstLine(o.review.summary, 120)}`);
+    lines.push(
+      `  Review       ${o.review.verdict}${o.corrections > 0 ? ' (of the first round)' : ''}: ${firstLine(o.review.summary, 120)}`,
+    );
   if (kind !== 'quick') lines.push(`  Corrections  ${String(o.corrections)}`);
   if (o.approval) lines.push(`  Approved by  ${o.approval.approver ?? 'yes'}`);
   lines.push(
+    '',
+    developmentOutcome({
+      status: 'succeeded',
+      branch: o.branch,
+      validationPassed: o.validation ? o.validation.passed : null,
+      review: o.review ?? null,
+      corrections: o.corrections,
+    }).headline,
     '',
     `Inspect: harness diff ${o.taskId}`,
     `Merge:   git merge ${o.branch}   (nothing was merged or pushed)`,
@@ -119,6 +131,8 @@ export function formatReviewResult(result: ReviewResult): string {
     '',
     r.summary,
     ...findingLines(r),
+    '',
+    reviewConclusion(r),
   ];
   return `${lines.join('\n')}\n`;
 }
@@ -146,6 +160,8 @@ export function formatArchitectSummary(result: ArchitectResult, taskId: string):
     result.accepted
       ? `✓ Proposal accepted by the critic after ${String(result.revisions)} revision(s): task ${taskId}`
       : `! ${String(blocking)} blocker/major concern(s) remain after ${String(result.revisions)} revision(s): task ${taskId}`,
+    architectOutcome(result).headline,
+    'The report ends with the final solution and a prompt to implement it.',
     'No application code was modified (all steps ran read-only).',
     '',
   ].join('\n');

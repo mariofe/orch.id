@@ -50,7 +50,11 @@ export function App() {
   const [connected, setConnected] = useState(false);
   const [revision, setRevision] = useState(0);
   const [add, setAdd] = useState(false);
-  const [create, setCreate] = useState<{ workflow?: WorkflowKind }>();
+  const [create, setCreate] = useState<{
+    workflow?: WorkflowKind;
+    requirements?: string;
+    projectId?: string;
+  }>();
   const [menu, setMenu] = useState(false);
   const search = useRef<HTMLInputElement>(null);
   const refresh = useCallback(() => {
@@ -300,6 +304,9 @@ export function App() {
                 open={(taskId) => {
                   changePage('tasks', taskId);
                 }}
+                implement={(requirements, projectId) => {
+                  setCreate({ workflow: 'feature', requirements, projectId });
+                }}
               />
             ) : (
               <TasksPage
@@ -371,7 +378,8 @@ export function App() {
           overview={data}
           modelSettings={models}
           preset={create.workflow}
-          projectId={scope}
+          projectId={create.projectId ?? scope}
+          initialRequirements={create.requirements}
           onClose={() => {
             setCreate(undefined);
           }}

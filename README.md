@@ -244,6 +244,16 @@ harness diff csv-export        # unique prefix is enough
 git merge harness/csv-export-20261218-1012-ab12cd
 ```
 
+Every result ends by saying which solution is final. An architect report ends
+with **Final solution**: the last proposal, plus any changes the critic still
+requires when no revision addressed them. It then gives a **Suggested prompt for
+the implementation** to paste into `harness feature "…"`. In the dashboard, **Start
+feature task with it** opens New task with that prompt filled in. Feature, fix and
+quick results end with the final version. After a correction, that is the corrected
+round: it was validated but not reviewed again, so the review shown is of the first
+round. A review ends with a one-line conclusion. These summaries are built from the
+run's results, not by another agent call.
+
 ### Approvals, pausing and resuming
 
 - `feature` asks for your approval at the end. In a terminal it asks right away.

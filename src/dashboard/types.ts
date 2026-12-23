@@ -7,6 +7,8 @@ import type { RunCostReport } from '../costs/report.js';
 import type { BudgetUsage } from '../orchestration/budget.js';
 import type { StepAttemptRecord, WorkflowRunState } from '../persistence/run-store.js';
 import type { ValidationApprovalRequest } from '../validation/authorization.js';
+import type { ArchitectOutcome } from '../workflows/architect/outcome.js';
+import type { DevelopmentOutcome } from '../workflows/feature/outcome.js';
 import type { ArchitectureProposal, Critique } from '../workflows/architect/schemas.js';
 import type { ArchivedOutput, FeatureTaskState } from '../workflows/feature/task-state.js';
 import type { ProjectCheck, TaskSummary } from '../workflows/tasks.js';
@@ -87,7 +89,13 @@ export interface TaskDetail {
     proposal: ArchitectureProposal;
     critique: Critique | null;
     accepted: boolean | null;
+    /** The final solution and an implementation prompt; null until the run has finished. */
+    outcome: ArchitectOutcome | null;
   };
+  /** For feature, fix and quick tasks: which result is final, in one sentence. */
+  outcome: DevelopmentOutcome | null;
+  /** The review's last line: what its verdict means for the changes. */
+  reviewConclusion: string | null;
   archiveCount: number;
   decision: DecisionRequest | null;
   stages: NonNullable<NonNullable<WorkflowRunState['definition']>['steps']>;

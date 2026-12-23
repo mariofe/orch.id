@@ -301,6 +301,13 @@ cli ──► container ──► orchestration ──► workflows, context, pe
   and a fresh session. The critic never sees earlier critiques (`agent:critic` is
   excluded), so each critique is independent. Architect defaults to one proposal
   and one critique, returning any remaining concerns. Revisions require opt-in.
+- **Every result says which solution is final, last.** `architectOutcome`
+  (`architect/outcome.ts`) names the final proposal, turns unaddressed blocker/major
+  concerns into required changes and builds the implementation prompt;
+  `developmentOutcome` and `reviewConclusion` (`feature/outcome.ts`) do the same for
+  feature/fix/quick runs and reviews. They are deterministic, from validated outputs:
+  never add an agent call to summarize. The CLI, Markdown and dashboard all end with
+  them.
 - Tests: `test/cli/workflows.test.ts` drives the real program against real Git
   repositories with mock providers registered under the real ids
   (`createContainer(config, { providers, harnessHome })`).

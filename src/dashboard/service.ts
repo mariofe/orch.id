@@ -49,6 +49,8 @@ import {
   ArchitectureProposalSchema,
   CritiqueSchema,
 } from '../workflows/architect/schemas.js';
+import { architectOutcome } from '../workflows/architect/outcome.js';
+import { developmentOutcome, reviewConclusion } from '../workflows/feature/outcome.js';
 import { ChangeSnapshotSchema } from '../workflows/feature/schemas.js';
 import type { TaskResult, TaskRunHooks } from '../workflows/tasks.js';
 import {
@@ -1093,6 +1095,17 @@ export class DashboardService {
       : null;
     const architecture = row.workflow === 'architect' && run ? architectureReport(run) : undefined;
     const costs = run ? runCostReport(run, this.#pricing) : null;
+    const kind = task?.options.workflow ?? row.workflow;
+    const outcome =
+      task && (kind === 'feature' || kind === 'fix' || kind === 'quick')
+        ? developmentOutcome({
+            status: job?.decision ? 'awaiting-approval' : row.status,
+            branch: task.workspace?.branch ?? row.branch,
+            validationPassed: task.validation ? task.validation.passed : null,
+            review: task.review,
+            corrections: task.corrections.used,
+          })
+        : null;
     return {
       row: job?.decision ? { ...row, status: 'awaiting-approval' } : row,
       requirements: task?.requirements.text ?? job?.requirements ?? '',
@@ -1105,6 +1118,8 @@ export class DashboardService {
         ]),
       ),
       ...(architecture && { architecture }),
+      outcome,
+      reviewConclusion: task?.review ? reviewConclusion(task.review) : null,
       logs: job?.logs ?? [],
       archiveCount: task?.archived.length ?? 0,
       stages: run?.definition?.steps ?? [],
@@ -1460,13 +1475,18 @@ function withProject(entry: DirectoryEntry, roots: ReadonlyMap<string, string>):
 function architectureReport(run: WorkflowRunState): TaskDetail['architecture'] {
   const result = ArchitectResultSchema.safeParse(run.output).data;
   if (result)
-    return { proposal: result.proposal, critique: result.critique, accepted: result.accepted };
+    return {
+      proposal: result.proposal,
+      critique: result.critique,
+      accepted: result.accepted,
+      outcome: architectOutcome(result),
+    };
   const proposal = ArchitectureProposalSchema.safeParse(
     run.outputs['revise'] ?? run.outputs['propose'],
   ).data;
   if (!proposal) return undefined;
   const critique = CritiqueSchema.safeParse(run.outputs['critique']).data;
-  return { proposal, critique: critique ?? null, accepted: null };
+  return { proposal, critique: critique ?? null, accepted: null, outcome: null };
 }
 
 function rethrowDirectoryError(error: unknown): never {

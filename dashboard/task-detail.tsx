@@ -66,6 +66,7 @@ export function DetailPage({
   refresh,
   goBack,
   open,
+  implement,
 }: {
   id: string;
   revision: number;
@@ -73,6 +74,8 @@ export function DetailPage({
   goBack: () => void;
   /** Shows another task, e.g. the one a retry started. */
   open: (taskId: string) => void;
+  /** Opens New task as a feature with this request, in the task's project. */
+  implement?: (requirements: string, projectId: string) => void;
 }) {
   const resource = useResource<TaskDetail>(`/tasks/${encodeURIComponent(id)}`, revision);
   const [tab, setTab] = useState<(typeof TABS)[number]>('Overview');
@@ -211,7 +214,16 @@ export function DetailPage({
       </div>
       {tab === 'Overview' && (
         <>
-          {detail.architecture && <ArchitectureReport report={detail.architecture} />}
+          {detail.architecture && (
+            <ArchitectureReport
+              report={detail.architecture}
+              {...(implement && {
+                implement: (prompt: string) => {
+                  implement(prompt, detail.row.projectId);
+                },
+              })}
+            />
+          )}
           <RunResult detail={detail} />
           <TaskOverview detail={detail} />
         </>
@@ -549,6 +561,14 @@ function RunResult({ detail }: { detail: TaskDetail }) {
           <h3>Correction report</h3>
           <ReportText text={correction} />
         </>
+      )}
+      {detail.outcome && (
+        <p
+          className={`final-headline${detail.outcome.attention ? ' accepted-with-changes' : ' accepted'}`}
+        >
+          <Icon name={detail.outcome.attention ? 'alert' : 'check'} size={16} />
+          <strong>{detail.outcome.headline}</strong>
+        </p>
       )}
     </section>
   );
@@ -932,6 +952,12 @@ function ReviewView({ detail }: { detail: TaskDetail }) {
         <h2>Review findings</h2>
         <Status value={review.verdict} />
       </div>
+      {(detail.task?.corrections.used ?? 0) > 0 && (
+        <Notice tone="info">
+          This review is of the first round. Its findings went into the correction round, whose
+          result is the final one; that round was validated but not reviewed again.
+        </Notice>
+      )}
       <ReportText text={review.summary} />
       {review.findings.length > 0 ? (
         <ul className="findings">
@@ -968,6 +994,11 @@ function ReviewView({ detail }: { detail: TaskDetail }) {
             ))}
           </ul>
         </>
+      )}
+      {detail.reviewConclusion && (
+        <p className="review-conclusion">
+          <strong>{detail.reviewConclusion}</strong>
+        </p>
       )}
     </section>
   );

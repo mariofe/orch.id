@@ -2462,3 +2462,51 @@ button.checkout-branch:hover {
 .quick-edit > .notice {
   margin: 10px 14px;
 }
+
+/* Architect runs end with the final solution and an implementation prompt. */
+.final-solution {
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 2px solid var(--accent-line);
+}
+.final-headline {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--green-line);
+  background: var(--green-tint);
+  color: var(--green);
+}
+.final-headline.accepted-with-changes {
+  border-color: var(--amber-line);
+  background: var(--amber-tint);
+  color: var(--amber-ink);
+}
+.final-headline svg {
+  flex: none;
+  margin-top: 2px;
+}
+.suggested-prompt {
+  max-height: 360px;
+  overflow: auto;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--subtle);
+  font: 12px/1.6 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.final-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.review-conclusion {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
