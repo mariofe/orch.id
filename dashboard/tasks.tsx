@@ -1,6 +1,7 @@
 import { useState, type SubmitEvent, type RefObject } from 'react';
 
 import { ModelSummary } from './models.js';
+import { PromptSkills } from './skills.js';
 import type {
   ModelSettings,
   Overview,
@@ -342,6 +343,10 @@ export function NewTask({
 }) {
   // orch.id's own checkout is shown but never changed from the dashboard.
   const editable = overview.projects.filter(({ harness }) => harness !== true);
+  const [selectedProject, setSelectedProject] = useState(() =>
+    editable.some(({ id }) => id === projectId) ? projectId : (editable[0]?.id ?? ''),
+  );
+  const [requirements, setRequirements] = useState('');
   const [kind, setKind] = useState<TaskRequest['workflow']>(preset ?? 'auto');
   const [agents, setAgents] = useState<Record<string, string>>({});
   const [models, setModels] = useState<Record<string, string>>({});
@@ -391,9 +396,10 @@ export function NewTask({
             <select
               required
               name="project"
-              defaultValue={
-                editable.some(({ id }) => id === projectId) ? projectId : editable[0]?.id
-              }
+              value={selectedProject}
+              onChange={(event) => {
+                setSelectedProject(event.target.value);
+              }}
             >
               {editable.map((project) => (
                 <option value={project.id} key={project.id}>
@@ -430,10 +436,20 @@ export function NewTask({
             data-initial-focus
             required
             maxLength={24_000}
+            value={requirements}
+            onChange={(event) => {
+              setRequirements(event.target.value);
+            }}
             rows={5}
             placeholder="Describe the change or question. Include what a successful result should do."
           />
         </label>
+        <PromptSkills
+          projectId={selectedProject}
+          requirements={requirements}
+          onChange={setRequirements}
+          limit={24_000}
+        />
         {(kind === 'auto' || kind === 'quick' || kind === 'fix' || kind === 'feature') && (
           <label className="checkbox">
             <input type="checkbox" name="worktree" />

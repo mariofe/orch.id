@@ -23,6 +23,13 @@ export interface Project {
   harness?: boolean | undefined;
 }
 
+export interface DashboardSkill {
+  name: string;
+  description: string;
+  agent: 'codex' | 'claude-code';
+  source: 'project' | 'personal' | 'built-in';
+}
+
 export interface TaskRequest {
   projectId: string;
   title?: string | undefined;

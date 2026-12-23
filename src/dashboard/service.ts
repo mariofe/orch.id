@@ -28,6 +28,7 @@ import { PricingTable } from '../costs/pricing.js';
 import { runCostReport } from '../costs/report.js';
 import { budgetUsage } from '../orchestration/budget.js';
 import { readCheckout, readHandoff } from './handoff.js';
+import { listDashboardSkills } from './skills.js';
 import {
   ModelConfigError,
   parseModelName,
@@ -190,6 +191,12 @@ export class DashboardService {
     const record = await this.#projects.get(id);
     if (!record) throw new DashboardError(404, 'Project not found');
     return record.data;
+  }
+
+  async skills(id: string) {
+    const project = await this.project(id);
+    const skills = await listDashboardSkills(project.root, this.#userHome);
+    return skills.map((skill) => ({ ...skill, description: this.safeText(skill.description) }));
   }
 
   /**

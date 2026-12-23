@@ -916,6 +916,25 @@ td small,
 .output-list > li + li {
   margin-top: 8px;
 }
+.prompt-skills .skill-list {
+  max-height: 19rem;
+  overflow: auto;
+}
+.prompt-skills .skill-list > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--accent-line);
+}
+.prompt-skills .skill-list small {
+  display: block;
+}
+.prompt-skills .skill-list p {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
 .capitalize {
   text-transform: capitalize;
 }

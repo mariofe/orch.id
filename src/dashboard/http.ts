@@ -295,6 +295,7 @@ async function api(
       return ok({ removed: true });
     }
     if (id && action === 'inspect' && method === 'GET') return ok(await service.inspectProject(id));
+    if (id && action === 'skills' && method === 'GET') return ok(await service.skills(id));
     if (id && action === 'memory' && method === 'GET') return ok(await service.memory(id));
     if (id && action === 'memory-preview' && method === 'POST') {
       return ok(await service.proposeMemory(id, MemoryEdit.parse(await body(request))));

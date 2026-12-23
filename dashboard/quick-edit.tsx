@@ -8,6 +8,7 @@ import type {
   QuickEditTurn,
 } from '../src/dashboard/types.js';
 import { CheckoutBranch } from './checkout.js';
+import { PromptSkills } from './skills.js';
 import { api, Empty, Icon, messageOf, Notice, useResource } from './ui.js';
 
 const STATUS_TEXT: Record<QuickEditTurn['status'], string> = {
@@ -199,6 +200,15 @@ export function QuickEditPage({
         ))}
       </div>
       {error && <Notice>{error}</Notice>}
+      {project && agent && (
+        <PromptSkills
+          projectId={project.id}
+          agentId={agent.id}
+          requirements={prompt}
+          onChange={setPrompt}
+          limit={60_000}
+        />
+      )}
       <form className="quick-edit-input" onSubmit={(event) => void send(event)}>
         <span className="prompt-sign" aria-hidden="true">
           ›
