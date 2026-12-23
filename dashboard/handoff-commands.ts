@@ -36,7 +36,7 @@ export function handoffCommands(h: TaskHandoff): HandoffCommand[] {
       command: `${git} log --oneline ${h.baseCommit.slice(0, 12)}..${branch}`,
     });
   // Nothing to merge or push without commits beyond the base.
-  if (h.commitsAhead === 0) return commands;
+  if (h.existingBranch || h.commitsAhead === 0) return commands;
   if (
     h.checkedOutBranch !== null &&
     !h.checkedOutIsTask &&

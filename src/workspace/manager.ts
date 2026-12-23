@@ -52,6 +52,8 @@ export const WorkspaceRecordSchema = z.object({
   baseRef: z.string(),
   baseCommit: z.string(),
   projectCheckout: z.boolean().optional(),
+  existingBranch: z.boolean().optional(),
+  finalSnapshot: z.object({ tree: z.string(), head: z.string() }).optional(),
   status: z.enum(['active', 'succeeded', 'failed', 'canceled', 'merged', 'removed']),
   description: z.string().optional(),
   warnings: z.array(z.string()),
@@ -108,6 +110,7 @@ export interface CreateWorkspaceOptions {
    * manager has a `branchPrefix`.
    */
   readonly branchType?: string;
+  readonly currentBranch?: string;
 }
 
 export interface CreatedWorkspace {
@@ -238,7 +241,7 @@ export class WorkspaceManager implements WorkspaceLifecycle {
   async isTaskBranch(root: string, branch: string): Promise<boolean> {
     if (this.branchPrefix !== undefined && branch.startsWith(this.branchPrefix)) return true;
     const records = await this.list({ repository: root, includeRemoved: true });
-    return records.some((record) => record.branch === branch);
+    return records.some((record) => !record.existingBranch && record.branch === branch);
   }
 
   /**
@@ -347,6 +350,18 @@ export class WorkspaceManager implements WorkspaceLifecycle {
     projectCheckout: boolean,
   ): Promise<CreatedWorkspace> {
     const repository = await this.detect(options.repository);
+    const currentBranch = options.currentBranch;
+    if (
+      currentBranch !== undefined &&
+      (!projectCheckout ||
+        repository.branch !== currentBranch ||
+        repository.headCommit !== options.base)
+    ) {
+      throw new WorkspaceError(
+        'WORKTREE_MISMATCH',
+        'The project branch or HEAD changed before the task started.',
+      );
+    }
     if (projectCheckout && (repository.status.dirty || repository.operationInProgress)) {
       throw new WorkspaceError(
         'UNCOMMITTED_CHANGES',
@@ -365,6 +380,21 @@ export class WorkspaceManager implements WorkspaceLifecycle {
     }
 
     const baseCommit = await this.resolveBase(repository.root, options.base);
+    if (currentBranch !== undefined) {
+      const workspaces = await this.list({ repository: repository.root });
+      if (
+        workspaces.some(
+          (workspace) =>
+            workspace.status === 'active' &&
+            workspace.path === repository.root &&
+            workspace.branch === currentBranch,
+        )
+      )
+        throw new WorkspaceError(
+          'INVALID_STATE',
+          'Finish or cancel the existing task on this branch first.',
+        );
+    }
     const taskId = options.taskId ?? this.#generateTaskId(options.description);
     if (!TASK_ID_PATTERN.test(taskId)) {
       throw new WorkspaceError(
@@ -380,13 +410,14 @@ export class WorkspaceManager implements WorkspaceLifecycle {
       );
     }
     const branch =
-      this.branchPrefix === undefined
+      currentBranch ??
+      (this.branchPrefix === undefined
         ? taskBranchName({ type: branchType, description: options.description, taskId })
-        : `${this.branchPrefix}${taskId}`;
+        : `${this.branchPrefix}${taskId}`);
     if (!(await this.#git.succeeds(['check-ref-format', '--branch', branch], repository.root))) {
       throw new WorkspaceError('INVALID_TASK_ID', `"${branch}" is not a valid branch name`);
     }
-    if (await this.#branchExists(repository.root, branch)) {
+    if (currentBranch === undefined && (await this.#branchExists(repository.root, branch))) {
       throw new WorkspaceError('BRANCH_EXISTS', `Branch "${branch}" already exists`);
     }
     const worktreePath = projectCheckout ? repository.root : path.join(this.root, taskId);
@@ -425,6 +456,7 @@ export class WorkspaceManager implements WorkspaceLifecycle {
       baseRef: options.base,
       baseCommit,
       ...(projectCheckout && { projectCheckout: true }),
+      ...(currentBranch !== undefined && { existingBranch: true }),
       status: 'active',
       ...(options.description !== undefined && { description: options.description }),
       warnings,
@@ -432,7 +464,7 @@ export class WorkspaceManager implements WorkspaceLifecycle {
       updatedAt: timestamp,
     };
     await this.#writeRecord(workspace);
-    if (projectCheckout) {
+    if (projectCheckout && currentBranch === undefined) {
       try {
         await this.#git.switchToNewBranch(repository.root, branch, baseCommit);
       } catch (error) {
@@ -484,7 +516,15 @@ export class WorkspaceManager implements WorkspaceLifecycle {
   }
 
   async changes(taskId: string): Promise<ChangeSet> {
-    const { workspace, commit } = await this.#diffSource(taskId);
+    const { workspace, commit, tree } = await this.#diffSource(taskId);
+    if (tree) {
+      const { tree: _tree, diff: _diff, ...snapshot } = await this.snapshot(taskId);
+      return {
+        ...snapshot,
+        untracked: [],
+        hasChanges: snapshot.files.length > 0 || snapshot.summary.commitsAhead > 0,
+      };
+    }
     return collectChanges(this.#git, workspace.path, workspace.baseCommit, commit);
   }
 
@@ -502,10 +542,12 @@ export class WorkspaceManager implements WorkspaceLifecycle {
    * changes stay visible as local changes in the user's Git tools.
    */
   async snapshot(taskId: string): Promise<WorkingSnapshot> {
-    const { workspace, commit } = await this.#diffSource(taskId);
-    const tree = commit
-      ? await this.#git.output(['rev-parse', `${commit}^{tree}`], workspace.path)
-      : await this.#git.writeWorkingTree(workspace.path);
+    const { workspace, commit, tree: finalTree } = await this.#diffSource(taskId);
+    const tree =
+      finalTree ??
+      (commit
+        ? await this.#git.output(['rev-parse', `${commit}^{tree}`], workspace.path)
+        : await this.#git.writeWorkingTree(workspace.path));
     const headCommit = commit ?? (await this.#git.output(['rev-parse', 'HEAD'], workspace.path));
     const changes = await collectTreeChanges(this.#git, workspace.path, workspace.baseCommit, tree);
     const ahead = await this.#git.output(
@@ -524,11 +566,19 @@ export class WorkspaceManager implements WorkspaceLifecycle {
     };
   }
 
-  async #diffSource(taskId: string): Promise<{ workspace: WorkspaceRecord; commit?: string }> {
+  async #diffSource(
+    taskId: string,
+  ): Promise<{ workspace: WorkspaceRecord; commit?: string; tree?: string }> {
     const workspace = await this.require(taskId);
     if (workspace.status === 'removed' || !existsSync(workspace.path)) {
       throw new WorkspaceError('NOT_FOUND', `Worktree of "${taskId}" no longer exists`);
     }
+    if (workspace.finalSnapshot)
+      return {
+        workspace,
+        commit: workspace.finalSnapshot.head,
+        tree: workspace.finalSnapshot.tree,
+      };
     if (workspace.projectCheckout) {
       const info = await this.detect(workspace.path);
       if (info.root === workspace.repositoryRoot && info.branch !== workspace.branch) {
@@ -550,6 +600,7 @@ export class WorkspaceManager implements WorkspaceLifecycle {
     options: { author?: { name: string; email: string } } = {},
   ): Promise<string | undefined> {
     const workspace = await this.#requireLive(taskId);
+    if (workspace.existingBranch) return undefined;
     if (message.trim().length === 0)
       throw new WorkspaceError('INVALID_STATE', 'Commit message is empty');
     if (!(await readStatus(this.#git, workspace.path)).dirty) return undefined;
@@ -605,6 +656,16 @@ export class WorkspaceManager implements WorkspaceLifecycle {
   ): Promise<WorkspaceFinalization> {
     const workspace = await this.setStatus(taskId, outcome);
     if (!existsSync(workspace.path)) return { disposition: 'kept' };
+    if (workspace.existingBranch) {
+      const snapshot = await this.snapshot(taskId);
+      await this.#update(workspace, {
+        finalSnapshot: { tree: snapshot.tree, head: snapshot.headCommit },
+      });
+      return {
+        disposition: outcome === 'succeeded' ? 'kept' : 'preserved-for-debugging',
+        changes: snapshot.summary,
+      };
+    }
     const changes = await this.changes(taskId);
     if (outcome !== 'succeeded')
       return { disposition: 'preserved-for-debugging', changes: changes.summary };
@@ -695,6 +756,11 @@ export class WorkspaceManager implements WorkspaceLifecycle {
     options: { into: string; approve?: WorkspaceApproval; strategy?: 'ff-only' | 'merge' },
   ): Promise<MergeResult> {
     const workspace = await this.#requireLive(taskId);
+    if (workspace.existingBranch)
+      throw new WorkspaceError(
+        'INVALID_STATE',
+        'This task worked on an existing branch. Review and commit its changes directly.',
+      );
     if (workspace.status === 'failed' || workspace.status === 'canceled') {
       throw new WorkspaceError(
         'INVALID_STATE',

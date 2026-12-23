@@ -347,7 +347,9 @@ export function NewTask({
     editable.some(({ id }) => id === projectId) ? projectId : (editable[0]?.id ?? ''),
   );
   const [requirements, setRequirements] = useState('');
+  const [checkout, setCheckout] = useState('default');
   const [kind, setKind] = useState<TaskRequest['workflow']>(preset ?? 'auto');
+  const writes = kind !== 'architect' && kind !== 'review';
   const [agents, setAgents] = useState<Record<string, string>>({});
   const [models, setModels] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
@@ -369,7 +371,8 @@ export function NewTask({
       workflow: kind,
       ...(title && { title }),
       ...(base && { base }),
-      ...(form.get('worktree') === 'on' && { projectCheckout: false }),
+      ...(writes && checkout === 'worktree' && { projectCheckout: false }),
+      ...(writes && checkout === 'current' && { stayOnBranch: true }),
       settings: { agents: keep(agents), models: keep(models) },
     };
     setBusy(true);
@@ -450,18 +453,22 @@ export function NewTask({
           onChange={setRequirements}
           limit={24_000}
         />
-        {(kind === 'auto' || kind === 'quick' || kind === 'fix' || kind === 'feature') && (
-          <label className="checkbox">
-            <input type="checkbox" name="worktree" />
-            <span>
-              Use a separate worktree, leave my checkout alone
-              <small>
-                {' '}
-                By default the task branch is created and checked out in your project folder, and
-                stays checked out. A checkout with uncommitted changes, or on another task's branch,
-                gets a worktree anyway.
-              </small>
-            </span>
+        {writes && (
+          <label>
+            Git checkout
+            <select
+              value={checkout}
+              onChange={(event) => {
+                setCheckout(event.target.value);
+              }}
+            >
+              <option value="default">New task branch (default)</option>
+              <option value="current">Stay on current branch</option>
+              <option value="worktree">New branch in a separate worktree</option>
+            </select>
+            {checkout === 'current' && (
+              <small>The checkout must be clean. Changes stay uncommitted for you to review.</small>
+            )}
           </label>
         )}
         <details className="advanced">
@@ -472,7 +479,12 @@ export function NewTask({
             <ModelSummary settings={modelSettings} />
             <label>
               Git base
-              <input name="base" placeholder="HEAD" maxLength={240} />
+              <input
+                name="base"
+                placeholder="HEAD"
+                maxLength={240}
+                disabled={writes && checkout === 'current'}
+              />
             </label>
             {roles.map((role) => (
               <div className="form-row" key={role}>

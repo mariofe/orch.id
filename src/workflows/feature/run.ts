@@ -149,6 +149,7 @@ export interface DevelopmentRunOptions {
   readonly maxCorrections?: number;
   readonly taskId?: string;
   readonly projectCheckout?: boolean;
+  readonly currentBranch?: string;
   /** Warnings reported with the workspace (e.g. why the project checkout was not used). */
   readonly workspaceNotes?: readonly string[];
   /** Default `keep`: the branch is what you review and merge. */
@@ -246,6 +247,7 @@ export async function runDevelopmentWorkflow(
         branchType: branchTypeFor(kind, options.routing?.category),
         cleanup: taskOptions.cleanup,
         ...(options.projectCheckout && { projectCheckout: true }),
+        ...(options.currentBranch !== undefined && { currentBranch: options.currentBranch }),
         ...(options.workspaceNotes && { notes: options.workspaceNotes }),
         ...(options.taskId !== undefined && { taskId: options.taskId }),
       },

@@ -25,6 +25,7 @@ const TaskCreate = z.strictObject({
   workflow: z.enum(['auto', ...WORKFLOW_KINDS]),
   base: z.string().trim().min(1).max(240).optional(),
   projectCheckout: z.boolean().optional(),
+  stayOnBranch: z.boolean().optional(),
   settings: WorkflowSettingsSchema.pick({ agents: true, models: true }).default({}),
 });
 const MemoryEdit = z.strictObject({

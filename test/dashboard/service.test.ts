@@ -41,6 +41,54 @@ describe('dashboard origin checks', () => {
 });
 
 describe('dashboard task and project integration', () => {
+  it('can keep a task on the current branch for uncommitted review', async () => {
+    const repo = await makeProject(createRepo, { validation: false });
+    const agent = agents({});
+    const dashboard = new DashboardService(cli(home(), repo.root, agent.providers).container);
+    try {
+      const project = await dashboard.addProject(repo.root);
+      const head = await repo.sh(['rev-parse', 'HEAD']);
+      const request = {
+        projectId: project.id,
+        workflow: 'quick' as const,
+        requirements: 'Update the greeting.',
+        stayOnBranch: true,
+        settings: {},
+      };
+      const task = await dashboard.start(request);
+      await vi.waitFor(
+        async () => {
+          expect((await dashboard.detail(task.taskId)).row.status).toBe('succeeded');
+        },
+        { timeout: 5000 },
+      );
+      expect(await repo.sh(['branch', '--show-current'])).toBe('main');
+      expect(await repo.sh(['rev-parse', 'HEAD'])).toBe(head);
+      expect(await repo.sh(['branch', '--list'])).toBe('* main');
+      expect(await repo.sh(['status', '--short'])).toContain('src/greet.mjs');
+      expect(await dashboard.checkout(project.id)).toMatchObject({ branch: 'main', isTask: false });
+      expect(await dashboard.handoff(task.taskId)).toMatchObject({
+        existingBranch: true,
+        commitsAhead: 0,
+      });
+      const initial = await dashboard.diff(task.taskId);
+      expect(initial.diff).toContain('src/greet.mjs');
+      await repo.write('README.md', 'Later user edit\n');
+      expect(await dashboard.diff(task.taskId)).toEqual(initial);
+
+      const refused = await dashboard.start(request);
+      await vi.waitFor(async () => {
+        expect((await dashboard.detail(refused.taskId)).row).toMatchObject({
+          status: 'failed',
+          error: expect.stringContaining('clean working tree'),
+        });
+      });
+      expect(agent.roles()).toEqual(['implementer:codex']);
+    } finally {
+      await dashboard.stop();
+    }
+  });
+
   it('shows the concrete agent after a fallback and keeps the configured chain readable', async () => {
     const repo = await makeProject(createRepo, {
       validation: false,

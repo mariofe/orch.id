@@ -342,7 +342,7 @@ function buildDevelopmentWorkflow<TOutput>(
 
   const snapshot = step.tool({
     id: 'snapshot',
-    description: 'Commit the round on the task branch with a descriptive message, collect the diff',
+    description: 'Capture the changes from this round and collect the diff',
     output: ChangeSnapshotSchema,
     maxVisits: rounds,
     run: async (ctx): Promise<ChangeSnapshot> => {

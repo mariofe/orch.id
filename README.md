@@ -130,6 +130,9 @@ Quick, Fix and Feature work happens on a task branch checked out in your project
 folder (if the checkout is clean), and orch.id leaves that branch checked out when
 the task ends. Keep it checked out while the task runs. Select **Use a separate
 worktree** to leave your checkout alone.
+Choose **Stay on current branch** under **Git checkout** to work directly on a
+clean, checked-out branch. The task starts from HEAD and leaves its edits
+uncommitted for review.
 Expand **Available skills** when creating a task or sending a quick edit to
 browse local skill descriptions and add a reference to the prompt. Project
 skills need to be present in the checkout the task uses.

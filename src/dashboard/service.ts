@@ -731,6 +731,7 @@ export class DashboardService {
       return this.container.taskService.start(decision.workflow, {
         ...options,
         ...(input.projectCheckout !== undefined && { projectCheckout: input.projectCheckout }),
+        ...(input.stayOnBranch && { stayOnBranch: true }),
       });
     });
     return job.row;
@@ -767,6 +768,12 @@ export class DashboardService {
     // Setup can fail before the workflow writes its first checkpoint.
     if (job?.request && !savedTask) return this.start(job.request);
     const { task, project } = await this.#storedTask(id);
+    const workspace = task.workspace && (await this.container.workspaces.get(task.taskId));
+    if (workspace?.existingBranch) {
+      const checkout = await this.container.workspaces.detect(project.root);
+      if (checkout.branch !== workspace.branch)
+        throw new DashboardError(409, `Switch to ${workspace.branch} to retry this task.`);
+    }
     const projectCheckout =
       task.workspace !== null && task.workspace.path === task.workspace.repositoryRoot;
     return this.start({
@@ -774,9 +781,10 @@ export class DashboardService {
       ...(task.requirements.title !== null && { title: task.requirements.title }),
       requirements: task.requirements.text,
       workflow: task.options.workflow,
-      base: task.baseCommit ?? task.options.base,
+      base: workspace?.existingBranch ? 'HEAD' : (task.baseCommit ?? task.options.base),
       // A retry works where the original did.
       ...(task.workspace !== null && { projectCheckout }),
+      ...(workspace?.existingBranch && { stayOnBranch: true }),
       settings: { agents: task.options.agents, models: task.options.models },
     });
   }

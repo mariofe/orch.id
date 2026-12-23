@@ -38,8 +38,11 @@ export async function readHandoff(
       : Promise.resolve(null),
   ]);
   const checkedOutBranch = checkedOut === null || checkedOut === '' ? null : checkedOut;
+  const taskTip = workspace.finalSnapshot?.head ?? tip;
   const commits =
-    tip === null ? null : await quiet(['rev-list', '--count', `${workspace.baseCommit}..${tip}`]);
+    taskTip === null
+      ? null
+      : await quiet(['rev-list', '--count', `${workspace.baseCommit}..${taskTip}`]);
   return {
     branch: workspace.branch,
     branchExists: tip !== null,
@@ -48,10 +51,14 @@ export async function readHandoff(
     repositoryRoot: repo,
     baseCommit: workspace.baseCommit,
     projectCheckout: workspace.projectCheckout === true,
+    ...(workspace.existingBranch && { existingBranch: true }),
     status: workspace.status,
     mergedInto: workspace.mergedInto ?? null,
     commitsAhead: commits === null ? null : Number.parseInt(commits, 10),
-    uncommittedFiles: status === null ? null : status.split('\n').filter(Boolean).length,
+    uncommittedFiles:
+      status === null || (workspace.existingBranch && checkedOutBranch !== workspace.branch)
+        ? null
+        : status.split('\n').filter(Boolean).length,
     remotes: remotes === null ? [] : remotes.split('\n').filter(Boolean),
     upstream: upstream === null || upstream === '' ? null : upstream,
     checkedOutBranch,

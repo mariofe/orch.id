@@ -37,6 +37,7 @@ export interface TaskRequest {
   workflow: WorkflowKind | 'auto';
   base?: string | undefined;
   projectCheckout?: boolean | undefined;
+  stayOnBranch?: boolean | undefined;
   settings: {
     agents?: Partial<Record<string, string>> | undefined;
     models?: Partial<Record<string, string>> | undefined;
@@ -192,6 +193,7 @@ export interface TaskHandoff {
   baseCommit: string;
   /** The task ran in the project checkout, on a new branch, instead of a worktree. */
   projectCheckout: boolean;
+  existingBranch?: boolean;
   status: 'active' | 'succeeded' | 'failed' | 'canceled' | 'merged' | 'removed';
   mergedInto: string | null;
   /** Commits on the branch since the base; null when the branch is gone. */

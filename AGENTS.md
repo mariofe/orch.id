@@ -462,6 +462,9 @@ Rules. Keep them when changing this module:
   switch methods (`switchToNewBranch` for tasks, `switchToBranch` for the
   dashboard's branch switcher) run with hooks disabled, are never forced and
   protect ignored files. Isolated runs warn about uncommitted changes they will leave behind.
+- **Stay on current branch** is an explicit dashboard choice. Pin the checked-out
+  branch and HEAD before validation and recheck both under the checkout lease.
+  Leave edits uncommitted and record the final tree for the task diff.
 - **Explicit base.** `create` takes a base commit-ish, resolves it to a SHA once and
   records both. Option-like refs (`-…`) are rejected.
 - **Approval.** `remove` of a workspace with uncommitted changes, untracked files or

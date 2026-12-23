@@ -113,6 +113,7 @@ export interface WorkflowWorkspaceOptions {
   readonly cleanup?: WorkspaceCleanupPolicy;
   /** Opt in to a new task branch checked out in the project directory. */
   readonly projectCheckout?: boolean;
+  readonly currentBranch?: string;
   /** Extra warnings to report with the workspace (e.g. why a mode was not used). */
   readonly notes?: readonly string[];
 }
@@ -534,12 +535,13 @@ export class WorkflowEngine {
     if (!lifecycle) {
       throw new WorkflowError('CONFIGURATION_ERROR', 'The engine has no workspace manager');
     }
-    const { repository, base, taskId, description, branchType } = options.workspace;
+    const { repository, base, taskId, description, branchType, currentBranch } = options.workspace;
     const request = {
       repository,
       base,
       description: description ?? workflow.id,
       ...(branchType !== undefined && { branchType }),
+      ...(currentBranch !== undefined && { currentBranch }),
       ...(taskId !== undefined && { taskId }),
     };
     const created = await (create ? create(request) : lifecycle.create(request));

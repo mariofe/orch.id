@@ -11,6 +11,7 @@ export interface WorkspaceLifecycle {
     taskId?: string;
     description?: string;
     branchType?: string;
+    currentBranch?: string;
   }): Promise<{ workspace: RunWorkspace; warnings: readonly string[] }>;
   /** Holds exclusive access while creating or resuming a task in the project checkout. */
   withProjectCheckout?<T>(

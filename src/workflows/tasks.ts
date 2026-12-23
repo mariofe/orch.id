@@ -120,6 +120,7 @@ export interface StartTaskOptions extends TaskRunHooks {
    * (with a warning) when the checkout can't be used.
    */
   readonly projectCheckout?: boolean;
+  readonly stayOnBranch?: boolean;
   readonly settings: ResolvedWorkflowSettings;
   /** `TaskRouter.route(...).stored`: stored with the task; sets its budget and fallbacks. */
   readonly routing?: StoredRouting;
@@ -203,12 +204,37 @@ export class TaskService {
     kind: DevelopmentKind,
     options: StartTaskOptions,
   ): Promise<WorkflowRunResult<FeatureResult | DevelopmentResult>> {
-    const { root } = await detectRepository(this.deps.git, options.repository);
+    const checkout = await detectRepository(this.deps.git, options.repository);
+    const { root } = checkout;
     const requestedBase = options.base ?? 'HEAD';
-    const { projectCheckout, notes } = await this.#workspaceMode(root, options.projectCheckout);
-    const base = projectCheckout
-      ? await this.deps.workspaces.resolveBase(root, requestedBase)
-      : requestedBase;
+    const currentBranch = options.stayOnBranch ? checkout.branch : undefined;
+    if (options.stayOnBranch) {
+      if (options.projectCheckout === false || requestedBase !== 'HEAD')
+        throw new HarnessError(
+          'INVALID_SETTINGS',
+          'Staying on the current branch uses the project checkout and HEAD.',
+        );
+      if (
+        !currentBranch ||
+        !checkout.headCommit ||
+        checkout.status.dirty ||
+        checkout.operationInProgress
+      )
+        throw new HarnessError(
+          'INVALID_SETTINGS',
+          'Check out a branch with a clean working tree and finish any Git operation first.',
+        );
+    }
+    const { projectCheckout, notes } = await this.#workspaceMode(
+      root,
+      options.stayOnBranch ? true : options.projectCheckout,
+    );
+    const base =
+      options.stayOnBranch && checkout.headCommit
+        ? checkout.headCommit
+        : projectCheckout
+          ? await this.deps.workspaces.resolveBase(root, requestedBase)
+          : requestedBase;
     const validationPlan = await this.prepareValidation({
       repository: root,
       base,
@@ -222,6 +248,7 @@ export class TaskService {
       base,
       requirements: options.requirements,
       ...(projectCheckout && { projectCheckout: true }),
+      ...(currentBranch !== undefined && { currentBranch }),
       ...(notes.length > 0 && { workspaceNotes: notes }),
       ...(options.title !== undefined && { title: options.title }),
       ...(validationPlan && { validationPlan }),
