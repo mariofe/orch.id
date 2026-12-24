@@ -12,18 +12,29 @@ import { ApprovalDecisionSchema } from '../workflow.js';
  */
 
 /** Non-empty text of at most `max` characters. */
+/** Appended where agent text was cut to fit its limit. */
+export const SHORTENED_MARKER = ' … [shortened]';
+
+/**
+ * Agent text longer than its limit is shortened, with a marker, instead of failing
+ * the step: each agent step runs once, and one long field shouldn't throw away the
+ * whole answer. Empty text is still rejected.
+ */
+export function clipText(value: string, max: number): string {
+  if (value.length <= max) return value;
+  const kept = value
+    .slice(0, Math.max(0, max - SHORTENED_MARKER.length))
+    .replace(/[\uD800-\uDBFF]$/, '')
+    .trimEnd();
+  return `${kept}${SHORTENED_MARKER}`;
+}
+
 export const text = (max: number) =>
-  z.string().superRefine((value, ctx) => {
-    if (value.trim().length === 0)
-      ctx.addIssue({ code: 'custom', message: 'must contain non-whitespace text' });
-    else if (value.length > max)
-      ctx.addIssue({
-        code: 'custom',
-        message: `must be at most ${max} characters (received ${value.length})`,
-      });
-  });
-export const shortText = (max: number) =>
-  z.string().refine((s) => s.length <= max, { error: `at most ${String(max)} characters` });
+  z
+    .string()
+    .refine((value) => value.trim().length > 0, { error: 'must contain non-whitespace text' })
+    .transform((value) => clipText(value, max));
+export const shortText = (max: number) => z.string().transform((value) => clipText(value, max));
 
 export const ACCEPTANCE_CRITERION_ID = /^AC-[1-9][0-9]?$/;
 

@@ -2,12 +2,28 @@ import { describe, expect, it } from 'vitest';
 
 import { formatArchitectureMarkdown } from '../../src/workflows/architect/format.js';
 import { architectOutcome } from '../../src/workflows/architect/outcome.js';
-import type { ArchitectResult } from '../../src/workflows/architect/schemas.js';
+import {
+  ArchitectureProposalSchema,
+  type ArchitectResult,
+} from '../../src/workflows/architect/schemas.js';
+import { SHORTENED_MARKER } from '../../src/workflows/feature/schemas.js';
 import { developmentOutcome, reviewConclusion } from '../../src/workflows/feature/outcome.js';
 import type { Review } from '../../src/workflows/feature/schemas.js';
 import { PROPOSAL, REVISE, REVISED, SOUND } from '../cli/harness.js';
 
 const base = { baseCommit: 'abc1234' };
+
+describe('ArchitectureProposalSchema', () => {
+  it('shortens a decision over its limit instead of rejecting the proposal', () => {
+    const [decision] = PROPOSAL.decisions;
+    const proposal = ArchitectureProposalSchema.parse({
+      ...PROPOSAL,
+      decisions: [{ ...decision, decision: 'd'.repeat(4504) }],
+    });
+    expect(proposal.decisions[0]?.decision).toHaveLength(2000);
+    expect(proposal.decisions[0]?.decision.endsWith(SHORTENED_MARKER)).toBe(true);
+  });
+});
 
 describe('architectOutcome', () => {
   it('names the accepted, revised proposal as the final solution', () => {

@@ -597,7 +597,9 @@ invariants:
   reviewed. The approval request says so.
 - **Bounds.** Every step has `maxVisits`, and `maxStepExecutions` = 8 + 3 × rounds.
 - **Agent schemas stay portable**: all properties required (use nullable), no
-  `pattern`/`minLength`/`maxLength`. Put string limits in refinements. A test checks
+  `pattern`/`minLength`/`maxLength`. String limits use `text()`/`shortText()`,
+  which shorten over-long agent text with a `[shortened]` marker instead of failing
+  the one call; state the limits in the prompt too. A test checks
   the generated JSON Schema.
 - **Given criteria win.** `FeatureInput.acceptanceCriteria` (e.g. from a benchmark), when
   present, is what reviewers assess and what agents see as criteria; the planner's are

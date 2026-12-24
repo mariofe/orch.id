@@ -11,13 +11,16 @@ import { shortText, text } from '../feature/schemas.js';
 export const DECISION_ID = /^DEC-[1-9][0-9]?$/;
 export const ARCHITECT_CONTEXT_MAX = 4000;
 export const ARCHITECT_SUMMARY_MAX = 4000;
+/** A decision's text and rationale; longer text is shortened. */
+export const ARCHITECT_DECISION_MAX = 2000;
+export const ARCHITECT_STEP_MAX = 1000;
 
 export const ArchitectureDecisionSchema = z.object({
   /** `DEC-1`, `DEC-2`, … */
   id: text(10),
   title: text(200),
-  decision: text(2000),
-  rationale: text(2000),
+  decision: text(ARCHITECT_DECISION_MAX),
+  rationale: text(ARCHITECT_DECISION_MAX),
   alternatives: z.array(text(500)).max(10),
 });
 
@@ -48,7 +51,7 @@ export const ArchitectureProposalSchema = z
       )
       .max(20),
     /** Ordered implementation steps. */
-    steps: z.array(text(1000)).min(1).max(30),
+    steps: z.array(text(ARCHITECT_STEP_MAX)).min(1).max(30),
     openQuestions: z.array(text(1000)).max(20),
   })
   .superRefine((proposal, ctx) => {

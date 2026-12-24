@@ -17,6 +17,8 @@ import {
 import { proposalMarkdown } from './format.js';
 import {
   ARCHITECT_CONTEXT_MAX,
+  ARCHITECT_DECISION_MAX,
+  ARCHITECT_STEP_MAX,
   ARCHITECT_SUMMARY_MAX,
   ArchitectInputSchema,
   ArchitectResultSchema,
@@ -93,6 +95,7 @@ export function createArchitectWorkflow(options: ArchitectWorkflowOptions = {}) 
       if (stage !== 'critique')
         fieldLimits.push(
           `Keep context non-empty and at most ${ARCHITECT_CONTEXT_MAX} characters. Summarize the current architecture and relevant constraints there. Put supporting detail in decisions, components, risks, and steps.`,
+          `Keep each decision and each rationale at most ${ARCHITECT_DECISION_MAX} characters (aim for half that), and each step at most ${ARCHITECT_STEP_MAX}. Split a large decision into several decisions rather than writing a long one. Longer text is cut off.`,
         );
       const items: ContextItem[] = [
         {

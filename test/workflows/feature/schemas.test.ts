@@ -3,7 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { toPortableJsonSchema } from '../../../src/core/agent/execute.js';
 import { z } from 'zod';
 
-import { ImplementationPlanSchema, ReviewSchema } from '../../../src/workflows/feature/schemas.js';
+import {
+  clipText,
+  ImplementationPlanSchema,
+  ReviewSchema,
+  SHORTENED_MARKER,
+} from '../../../src/workflows/feature/schemas.js';
 import { decideReview } from '../../../src/workflows/feature/workflow.js';
 import { APPROVE, major, met, PLAN, REQUEST_CHANGES } from './fixtures.js';
 
@@ -15,10 +20,19 @@ describe('ImplementationPlanSchema', () => {
   it.each([
     ['no acceptance criteria', { acceptanceCriteria: [] }],
     ['blank summary', { summary: '   ' }],
-    ['huge steps', { steps: ['x'.repeat(2000)] }],
     ['missing fields', { risks: undefined }],
   ])('rejects %s', (_name, patch) => {
     expect(ImplementationPlanSchema.safeParse({ ...PLAN, ...patch }).success).toBe(false);
+  });
+
+  it('shortens over-long text with a marker instead of failing the one agent call', () => {
+    const plan = ImplementationPlanSchema.parse({ ...PLAN, steps: ['x'.repeat(2000)] });
+    expect(plan.steps[0]).toHaveLength(1000);
+    expect(plan.steps[0]?.endsWith(SHORTENED_MARKER)).toBe(true);
+    // Surrogate pairs are never split.
+    expect(clipText(`${'a'.repeat(985)}${'😀'.repeat(10)}`, 1000)).toBe(
+      `${'a'.repeat(985)}${SHORTENED_MARKER}`,
+    );
   });
 
   it('normalizes what it can instead of failing the one planner call', () => {
