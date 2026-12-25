@@ -431,6 +431,7 @@ describe('harness architect', () => {
     expect(a.calls[0]?.request.prompt).toContain(
       'Keep context non-empty and at most 4000 characters.',
     );
+    expect(a.calls[0]?.request.prompt).toContain('up to 3 key decisions');
     expect(a.calls[2]?.request.prompt).toContain(
       'Keep context non-empty and at most 4000 characters.',
     );

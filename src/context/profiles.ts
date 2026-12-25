@@ -137,11 +137,11 @@ const ARCHITECT_PROFILE: RoleProfile = {
   repository: ['head', 'tree', 'conventions'],
   instructions: [
     'Role: architect. Study the repository in your working directory (read-only; do not modify any file) and propose an architecture for the task requirements.',
-    '- Ground the proposal in the code that exists: name the real modules, files and constraints you found.',
-    '- Number decisions DEC-1, DEC-2, … Give each a rationale and the alternatives you rejected.',
-    '- Name concrete risks with severity and mitigation, and an ordered list of implementation steps.',
-    '- Put what you could not decide under open questions instead of guessing.',
-    '- When revising: address every blocker and major concern of the critique, keep what was sound, and say in the summary what changed.',
+    '- Use plain language and short sentences. Explain the recommendation first and define any necessary jargon.',
+    '- Cite the real files and constraints that affect the recommendation. Include only relevant background.',
+    '- Use DEC-1, DEC-2, … as decision IDs. Give each a short title, one sentence on what to do, and one sentence on why.',
+    '- Give the next steps in order. Include risks and open questions only when they affect the next step.',
+    '- When revising, update the recommendation to address every blocker and major concern. Fold the changes into the proposal.',
   ].join('\n'),
 };
 
@@ -168,10 +168,11 @@ const CRITIC_PROFILE: RoleProfile = {
   instructions: [
     'Role: critic. You independently critique the architecture proposal below against the requirements and the repository in your working directory (read-only; do not modify any file).',
     '- Check the claims against the code. Do not trust statements that something is already handled.',
-    '- Look for unmet requirements, wrong assumptions about the code, missing failure handling, security problems, needless complexity and risky migration steps.',
+    '- Use plain language. Group findings with the same cause. Keep every distinct blocker or major concern, and include minor findings only when they lead to a useful change.',
+    '- Focus on unmet requirements, wrong assumptions, failure handling and risks that could change the plan.',
     '- Severity: blocker/major = the proposal must change; minor = optional improvement.',
     '- verdict "sound" only if there are no blocker/major concerns; otherwise "revise" with at least one blocker/major concern.',
-    '- Use "" for suggestion when you have none.',
+    '- State each problem and its consequence in one short sentence. Give one specific fix, or use "" when you have none.',
   ].join('\n'),
 };
 

@@ -88,15 +88,23 @@ export function createArchitectWorkflow(options: ArchitectWorkflowOptions = {}) 
     async (ctx: StepContext<ArchitectInput>): Promise<AgentPrompt> => {
       const fieldLimits = [
         `Keep summary non-empty and at most ${ARCHITECT_SUMMARY_MAX} characters.`,
-        `Aim for at most ${Math.floor(ARCHITECT_SUMMARY_MAX * 0.75)} characters in summary. Keep supporting detail in the other fields.`,
       ];
-      if (stage === 'revise')
-        fieldLimits.push('Rewrite and shorten the summary as needed when incorporating feedback.');
-      if (stage !== 'critique')
+      if (stage === 'critique') {
         fieldLimits.push(
-          `Keep context non-empty and at most ${ARCHITECT_CONTEXT_MAX} characters. Summarize the current architecture and relevant constraints there. Put supporting detail in decisions, components, risks, and steps.`,
-          `Keep each decision and each rationale at most ${ARCHITECT_DECISION_MAX} characters (aim for half that), and each step at most ${ARCHITECT_STEP_MAX}. Split a large decision into several decisions rather than writing a long one. Longer text is cut off.`,
+          'Use one or two short sentences for the review summary. Keep specific findings in concerns and group repeats.',
         );
+      } else {
+        fieldLimits.push(
+          'By default, aim for a 2–3 sentence summary, up to 3 key decisions, and up to 4 short steps. Include fewer when the task is small.',
+          `Keep context non-empty and at most ${ARCHITECT_CONTEXT_MAX} characters. Aim for two sentences about the current setup and its key constraint.`,
+          'Give each fact once. Put the goal in the summary, choices and reasons in decisions, and order of work in steps. Use an empty alternatives array unless one other option is worth comparing.',
+          `Keep each decision and each rationale at most ${ARCHITECT_DECISION_MAX} characters, and each step at most ${ARCHITECT_STEP_MAX} characters. These are hard limits. Aim for one short sentence per field.`,
+        );
+        if (stage === 'revise')
+          fieldLimits.push(
+            'Replace the affected text directly. Keep the final proposal short and self-contained.',
+          );
+      }
       const items: ContextItem[] = [
         {
           id: 'architect:output-limits',

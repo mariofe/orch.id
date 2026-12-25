@@ -881,7 +881,7 @@ td small,
   line-height: 1.65;
   overflow-wrap: anywhere;
 }
-.architecture-report > :where(p, ul, ol, section) {
+.architecture-report > :where(p, ul, ol, section, details) {
   max-width: 76ch;
 }
 .architecture-report > h3 {
@@ -889,6 +889,12 @@ td small,
 }
 .architecture-report li + li {
   margin-top: 5px;
+}
+.architecture-decisions > li + li {
+  margin-top: 16px;
+}
+.architecture-decisions > li > h4 {
+  margin-bottom: 4px;
 }
 .report-text {
   max-width: 76ch;

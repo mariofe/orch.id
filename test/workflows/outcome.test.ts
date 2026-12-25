@@ -72,7 +72,7 @@ describe('architectOutcome', () => {
     expect(outcome.implementationPrompt).toContain('Likely files: src/greet.mjs');
   });
 
-  it('ends the Markdown report with the final solution and the prompt', () => {
+  it('prints recommendations without decision IDs and folds the handoff prompt', () => {
     const markdown = formatArchitectureMarkdown({
       ...base,
       proposal: PROPOSAL,
@@ -80,13 +80,15 @@ describe('architectOutcome', () => {
       accepted: false,
       revisions: 0,
     });
-    const critique = markdown.indexOf('## Independent critique of this proposal');
-    const final = markdown.indexOf('## Final solution');
-    const prompt = markdown.indexOf('## Suggested prompt for the implementation');
-    expect(critique).toBeGreaterThan(0);
-    expect(final).toBeGreaterThan(critique);
-    expect(prompt).toBeGreaterThan(final);
-    expect(markdown.trimEnd().endsWith('```')).toBe(true);
+    expect(markdown).toContain('## Recommendations\n\n### Module boundary');
+    expect(markdown).not.toContain('DEC-1');
+    expect(markdown).toContain('<summary>Why this choice</summary>');
+    expect(markdown).toContain('<summary>Review findings</summary>');
+    expect(markdown).toContain('<summary>Background and details</summary>');
+    expect(markdown).toMatch(
+      /<summary>Implementation prompt<\/summary>\n\n```text[\s\S]*```\n\n<\/details>\n$/,
+    );
+    expect(markdown).not.toContain('## Final solution');
   });
 });
 

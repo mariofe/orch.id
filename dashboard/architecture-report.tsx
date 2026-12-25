@@ -16,160 +16,183 @@ export function ArchitectureReport({
   return (
     <article className="card content-card architecture-report" aria-label="Architecture proposal">
       <h2>{proposal.title}</h2>
-      <ReportText text={proposal.summary} />
-      <h3>Context</h3>
-      <ReportText text={proposal.context} />
-      <h3>Decisions</h3>
-      {proposal.decisions.map((decision) => (
-        <section key={decision.id}>
-          <h4>
-            {decision.id} · {decision.title}
-          </h4>
-          <ReportText text={decision.decision} />
-          <ReportText text={`**Rationale** ${decision.rationale}`} />
-          {decision.alternatives.length > 0 && (
-            <>
-              <h5>Alternatives considered</h5>
-              <ul>
-                {decision.alternatives.map((alternative, index) => (
-                  <li key={index}>{alternative}</li>
-                ))}
-              </ul>
-            </>
-          )}
-        </section>
-      ))}
-      {proposal.components.length > 0 && (
-        <>
-          <h3>Components</h3>
-          <ul>
-            {proposal.components.map(({ name, responsibility, paths }, index) => (
-              <li key={index}>
-                <strong>{name}</strong> · {responsibility}
-                {paths.length > 0 && (
+      <ReportExcerpt text={proposal.summary} limit={460} label="Read the full summary" />
+      {critique && <ReviewNotes critique={critique} accepted={accepted} />}
+      <h3>Recommendations</h3>
+      <ul className="plain-list architecture-decisions">
+        {proposal.decisions.map((decision) => (
+          <li key={decision.id}>
+            <h4>{decision.title}</h4>
+            <ReportExcerpt
+              text={decision.decision}
+              limit={220}
+              label="Read the full recommendation"
+            />
+            <details className="record">
+              <summary>Why this choice</summary>
+              <ReportText text={decision.rationale} />
+              {decision.alternatives.length > 0 && (
+                <>
+                  <h5>Other options</h5>
                   <ul>
-                    {paths.map((path, pathIndex) => (
-                      <li key={pathIndex}>
-                        <code>{path}</code>
-                      </li>
+                    {decision.alternatives.map((alternative, index) => (
+                      <li key={index}>{alternative}</li>
                     ))}
                   </ul>
-                )}
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-      {proposal.risks.length > 0 && (
-        <>
-          <h3>Risks</h3>
-          <ul>
-            {proposal.risks.map(({ severity, description, mitigation }, index) => (
-              <li key={index}>
-                <strong>{severity}</strong> · {description}
-                {mitigation && ` Mitigation: ${mitigation}`}
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-      <h3>Implementation steps</h3>
+                </>
+              )}
+            </details>
+          </li>
+        ))}
+      </ul>
+      <h3>Next steps</h3>
       <ol>
-        {proposal.steps.map((step, index) => (
+        {proposal.steps.slice(0, 4).map((step, index) => (
           <li key={index}>{step}</li>
         ))}
       </ol>
+      {proposal.steps.length > 4 && (
+        <details className="record">
+          <summary>More steps ({proposal.steps.length - 4})</summary>
+          <ol start={5}>
+            {proposal.steps.slice(4).map((step, index) => (
+              <li key={index}>{step}</li>
+            ))}
+          </ol>
+        </details>
+      )}
       {proposal.openQuestions.length > 0 && (
-        <>
-          <h3>Open questions</h3>
+        <details className="record">
+          <summary>Questions to decide ({proposal.openQuestions.length})</summary>
           <ul>
             {proposal.openQuestions.map((question, index) => (
               <li key={index}>{question}</li>
             ))}
           </ul>
-        </>
+        </details>
       )}
-      {critique && (
-        <>
-          <h3>Independent critique of this proposal</h3>
-          <p className="preserve">
-            {accepted !== null && <strong>{accepted ? 'Accepted. ' : 'Concerns remain. '}</strong>}
-            {critique.summary}
-          </p>
-          {critique.concerns.length > 0 && (
+      <details className="record">
+        <summary>Background and details</summary>
+        <ReportText text={proposal.context} />
+        {proposal.components.length > 0 && (
+          <>
+            <h4>Parts of the project</h4>
             <ul>
-              {critique.concerns.map(({ severity, topic, description, suggestion }, index) => (
+              {proposal.components.map(({ name, responsibility, paths }, index) => (
                 <li key={index}>
-                  <strong>
-                    {topic} ({severity})
-                  </strong>{' '}
-                  · {description}
-                  {suggestion && ` Suggestion: ${suggestion}`}
+                  <strong>{name}</strong> · {responsibility}
+                  {paths.length > 0 && (
+                    <ul>
+                      {paths.map((path, pathIndex) => (
+                        <li key={pathIndex}>
+                          <code>{path}</code>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </li>
               ))}
             </ul>
-          )}
-        </>
+          </>
+        )}
+        {proposal.risks.length > 0 && (
+          <>
+            <h4>Risks</h4>
+            <ul>
+              {proposal.risks.map(({ severity, description, mitigation }, index) => (
+                <li key={index}>
+                  <strong>{severity}</strong> · {description}
+                  {mitigation && ` How to reduce it: ${mitigation}`}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </details>
+      {outcome && (
+        <ImplementationHandoff prompt={outcome.implementationPrompt} implement={implement} />
       )}
-      {outcome && <FinalSolution outcome={outcome} implement={implement} />}
     </article>
   );
 }
 
-/** Last on the page: which solution is final, and a prompt to implement it. */
-function FinalSolution({
-  outcome,
+function ReportExcerpt({ text, limit, label }: { text: string; limit: number; label: string }) {
+  if (text.length <= limit) return <ReportText text={text} />;
+  const window = text.slice(0, limit + 1);
+  const boundary = window.search(/\s+\S*$/u);
+  const excerpt = window.slice(0, boundary > 0 ? boundary : limit).trimEnd();
+  return (
+    <>
+      <ReportText text={`${excerpt}…`} />
+      <details className="record">
+        <summary>{label}</summary>
+        <ReportText text={text} />
+      </details>
+    </>
+  );
+}
+
+function ReviewNotes({
+  critique,
+  accepted,
+}: {
+  critique: NonNullable<NonNullable<TaskDetail['architecture']>['critique']>;
+  accepted: boolean | null;
+}) {
+  const required = critique.concerns.filter(({ severity }) => severity !== 'minor').length;
+  return (
+    <section className="architecture-review" aria-label="Review">
+      {accepted !== null && (
+        <p className={`final-headline ${accepted ? 'accepted' : 'accepted-with-changes'}`}>
+          <Icon name={accepted ? 'check' : 'alert'} size={16} />
+          <strong>
+            {accepted
+              ? 'Proposal accepted'
+              : `${required} ${required === 1 ? 'change' : 'changes'} needed`}
+          </strong>
+        </p>
+      )}
+      <details className="record">
+        <summary>Review findings ({critique.concerns.length})</summary>
+        <ReportText text={critique.summary} />
+        {critique.concerns.length > 0 && (
+          <ul>
+            {critique.concerns.map(({ severity, topic, description, suggestion }, index) => (
+              <li key={index}>
+                <strong>
+                  {topic} ({severity})
+                </strong>
+                <ReportText text={description} />
+                {suggestion && <ReportText text={`**Suggested fix** ${suggestion}`} />}
+              </li>
+            ))}
+          </ul>
+        )}
+      </details>
+    </section>
+  );
+}
+
+function ImplementationHandoff({
+  prompt,
   implement,
 }: {
-  outcome: NonNullable<NonNullable<TaskDetail['architecture']>['outcome']>;
+  prompt: string;
   implement: ((prompt: string) => void) | undefined;
 }) {
   const [copied, setCopied] = useState(false);
   return (
-    <section className="final-solution" aria-label="Final solution">
-      <h3>Final solution</h3>
-      <p className={`final-headline ${outcome.status}`}>
-        <Icon name={outcome.status === 'accepted' ? 'check' : 'alert'} size={16} />
-        <strong>{outcome.headline}</strong>
-      </p>
-      {outcome.requiredChanges.length > 0 && (
-        <>
-          <h4>Required changes</h4>
-          <ul>
-            {outcome.requiredChanges.map((change, index) => (
-              <li key={index}>{change}</li>
-            ))}
-          </ul>
-        </>
-      )}
-      {outcome.optionalChanges.length > 0 && (
-        <>
-          <h4>Worth considering</h4>
-          <ul>
-            {outcome.optionalChanges.map((change, index) => (
-              <li key={index}>{change}</li>
-            ))}
-          </ul>
-        </>
-      )}
-      {outcome.openQuestions.length > 0 && (
-        <>
-          <h4>Decide before implementing</h4>
-          <ul>
-            {outcome.openQuestions.map((question, index) => (
-              <li key={index}>{question}</li>
-            ))}
-          </ul>
-        </>
-      )}
-      <h4>Suggested prompt for the implementation</h4>
-      <pre className="suggested-prompt">{outcome.implementationPrompt}</pre>
+    <section className="final-solution" aria-label="Implementation">
+      <details className="record">
+        <summary>Preview implementation prompt</summary>
+        <pre className="suggested-prompt">{prompt}</pre>
+      </details>
       <div className="final-actions">
         <button
           type="button"
           className="button"
           onClick={() => {
-            void navigator.clipboard.writeText(outcome.implementationPrompt).then(
+            void navigator.clipboard.writeText(prompt).then(
               () => {
                 setCopied(true);
                 setTimeout(() => {
@@ -189,10 +212,10 @@ function FinalSolution({
             type="button"
             className="button primary"
             onClick={() => {
-              implement(outcome.implementationPrompt);
+              implement(prompt);
             }}
           >
-            <Icon name="play" size={14} /> Start feature task with it
+            <Icon name="play" size={14} /> Start feature task
           </button>
         )}
       </div>

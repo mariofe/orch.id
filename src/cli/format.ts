@@ -2,7 +2,6 @@ import { formatDuration } from '../config/settings.js';
 import type { WorkflowRunResult } from '../orchestration/orchestrator.js';
 import type { WorkflowRunState } from '../persistence/run-store.js';
 import type { ChangeSet } from '../workspace/changes.js';
-import { architectOutcome } from '../workflows/architect/outcome.js';
 import { developmentOutcome, reviewConclusion } from '../workflows/feature/outcome.js';
 import type { ArchitectResult } from '../workflows/architect/schemas.js';
 import type { FeatureResult, Review } from '../workflows/feature/schemas.js';
@@ -160,8 +159,6 @@ export function formatArchitectSummary(result: ArchitectResult, taskId: string):
     result.accepted
       ? `✓ Proposal accepted by the critic after ${String(result.revisions)} revision(s): task ${taskId}`
       : `! ${String(blocking)} blocker/major concern(s) remain after ${String(result.revisions)} revision(s): task ${taskId}`,
-    architectOutcome(result).headline,
-    'The report ends with the final solution and a prompt to implement it.',
     'No application code was modified (all steps ran read-only).',
     '',
   ].join('\n');
