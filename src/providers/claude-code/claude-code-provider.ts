@@ -23,6 +23,7 @@ import {
   wasAborted,
 } from '../shared/responses.js';
 import { assertNoBypassFlags } from '../shared/safety.js';
+import { readOnlyClaudePrompt } from './read-only-skills.js';
 import { buildClaudeArgs, CLAUDE_REQUIRED_FLAGS } from './args.js';
 import { readClaudeUsageLimits } from './account-usage.js';
 import { ClaudeStreamParser } from './stream.js';
@@ -85,11 +86,15 @@ export class ClaudeCodeProvider implements AgentProvider {
 
     let result: ProcessResult;
     try {
+      const input =
+        request.mode === 'read-only'
+          ? await readOnlyClaudePrompt(request.prompt, request.workingDirectory)
+          : request.prompt;
       result = await this.options.processRunner.run({
         command: this.#executable,
         args,
         cwd: request.workingDirectory,
-        input: request.prompt,
+        input,
         signal: context.signal,
         onStdoutLine: (line) => {
           parser.push(line);

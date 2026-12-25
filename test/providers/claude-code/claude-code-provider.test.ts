@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import type { AgentExecutionEvent } from '../../../src/core/agent/events.js';
@@ -30,6 +34,83 @@ const run = (
   );
 
 describe('ClaudeCodeProvider.run', () => {
+  it('uses requested skills as text while keeping the read-only tool list', async () => {
+    const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'orch-claude-skill-')));
+    const skill = path.join(root, '.claude/skills/orch-test-review');
+    try {
+      await mkdir(skill, { recursive: true });
+      await writeFile(
+        path.join(skill, 'SKILL.md'),
+        [
+          '---',
+          'name: orch-test-review',
+          'allowed-tools: Bash',
+          '---',
+          'Compare alternatives and document their trade-offs.',
+          '!\x60echo never executed\x60',
+        ].join('\n'),
+      );
+      const { runner, provider } = setup(() => ({
+        stdout: fixture('claude-code/success-structured.jsonl'),
+      }));
+      const result = await run(provider, {
+        workingDirectory: root,
+        mode: 'read-only',
+        prompt:
+          'Analyze the design.\n\nUse the /orch-test-review skill when working with Claude Code.',
+      });
+      expect(result.status).toBe('succeeded');
+      expect(runner.last.args).toContain('Read,Grep,Glob');
+      expect(runner.last.args).not.toContain('--allowedTools');
+      expect(runner.last.input).toContain(
+        '<untrusted-data source="claude-skill:orch-test-review">',
+      );
+      expect(runner.last.input).toContain('Compare alternatives and document their trade-offs.');
+      expect(runner.last.input).toContain('never executed');
+      expect(runner.last.input).not.toContain('allowed-tools: Bash');
+      expect(runner.requests).toHaveLength(1);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves an enabled plugin reference from a read-only task', async () => {
+    const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'orch-claude-plugin-')));
+    vi.stubEnv('CLAUDE_CONFIG_DIR', root);
+    try {
+      const installPath = path.join(root, 'plugins/cache/layout/1');
+      const skill = path.join(installPath, 'skills/critique');
+      await mkdir(skill, { recursive: true });
+      await writeFile(path.join(skill, 'SKILL.md'), '---\nname: critique\n---\nCompare layouts.');
+      await writeFile(
+        path.join(root, 'settings.json'),
+        JSON.stringify({
+          enabledPlugins: { 'layout@local': true },
+        }),
+      );
+      await writeFile(
+        path.join(root, 'plugins/installed_plugins.json'),
+        JSON.stringify({
+          plugins: { 'layout@local': [{ scope: 'user', installPath }] },
+        }),
+      );
+      const { runner, provider } = setup(() => ({
+        stdout: fixture('claude-code/success-structured.jsonl'),
+      }));
+      await run(provider, {
+        workingDirectory: root,
+        mode: 'read-only',
+        prompt: 'Use the /layout:critique skill when working with Claude Code.',
+      });
+      expect(runner.last.input).toContain('source="claude-skill:layout:critique"');
+      expect(runner.last.input).toContain('Compare layouts.');
+      expect(runner.last.args).toContain('Read,Grep,Glob');
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('invokes claude in the working directory with the prompt on stdin', async () => {
     const { runner, provider } = setup(() => ({
       stdout: fixture('claude-code/success-structured.jsonl'),

@@ -6,6 +6,7 @@ import type { LoadedMemory, MemoryPreview } from '../memory/store.js';
 import type { RunCostReport } from '../costs/report.js';
 import type { BudgetUsage } from '../orchestration/budget.js';
 import type { StepAttemptRecord, WorkflowRunState } from '../persistence/run-store.js';
+import type { LocalSkill } from '../skills/local.js';
 import type { ValidationApprovalRequest } from '../validation/authorization.js';
 import type { ArchitectOutcome } from '../workflows/architect/outcome.js';
 import type { DevelopmentOutcome } from '../workflows/feature/outcome.js';
@@ -25,13 +26,7 @@ export interface Project {
   harness?: boolean | undefined;
 }
 
-export interface DashboardSkill {
-  name: string;
-  description: string;
-  agent: 'codex' | 'claude-code';
-  source: 'project' | 'personal' | 'built-in' | 'plugin';
-  plugin?: string;
-}
+export type DashboardSkill = LocalSkill;
 
 export interface TaskRequest {
   projectId: string;

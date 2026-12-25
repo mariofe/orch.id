@@ -75,6 +75,12 @@ When the agent hits a permission or sandbox boundary, the run still **succeeds**
 agent explains that it could not proceed. Claude Code's denials also appear as
 `diagnostic` warning events.
 
+In read-only Claude Code tasks, including Architect, request a local skill by
+its slash name with **Add to prompt** or write `Use the /skill-name skill`.
+orch.id supplies a bounded excerpt of the selected skill as reference text.
+Native skill invocation, frontmatter permissions, and shell snippets are
+inactive. The same read-only tool list applies throughout.
+
 ## Sessions
 
 - Every response carries `sessionId`. Pass it as `sessionId`, or use
