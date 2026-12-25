@@ -8,7 +8,7 @@ import type {
   QuickEditTurn,
 } from '../src/dashboard/types.js';
 import { CheckoutBranch } from './checkout.js';
-import { PromptSkills } from './skills.js';
+import { PromptSkills, useProjectSkills, useSkillAutocomplete } from './skills.js';
 import { api, Empty, Icon, messageOf, Notice, useResource } from './ui.js';
 
 const STATUS_TEXT: Record<QuickEditTurn['status'], string> = {
@@ -62,6 +62,15 @@ export function QuickEditPage({
     revision + local,
   );
   const data = conversation?.data;
+  const skills = useProjectSkills(project?.id);
+  const complete = useSkillAutocomplete({
+    skills: skills?.data,
+    agentId: agent?.id,
+    value: prompt,
+    onChange: setPrompt,
+    textarea: input,
+    placement: 'above',
+  });
   const running = data?.running === true || sending;
   const lines = data?.turns.reduce((count, turn) => count + turn.logs.length + 1, 0) ?? 0;
 
@@ -105,6 +114,7 @@ export function QuickEditPage({
   }
 
   function keys(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (complete.onKeyDown(event)) return;
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       void send(event);
     }
@@ -236,7 +246,7 @@ export function QuickEditPage({
       {error && <Notice>{error}</Notice>}
       {project && agent && (
         <PromptSkills
-          projectId={project.id}
+          skills={skills}
           agentId={agent.id}
           requirements={prompt}
           onChange={setPrompt}
@@ -247,23 +257,24 @@ export function QuickEditPage({
         <span className="prompt-sign" aria-hidden="true">
           ›
         </span>
-        <textarea
-          ref={input}
-          value={prompt}
-          rows={Math.min(6, Math.max(1, prompt.split('\n').length))}
-          placeholder={
-            data?.continues
-              ? 'Follow up… (Enter to send, Shift+Enter for a new line)'
-              : 'Describe the edit… (Enter to send, Shift+Enter for a new line)'
-          }
-          aria-label="Edit request"
-          spellCheck={false}
-          disabled={!agent}
-          onChange={(event) => {
-            setPrompt(event.target.value);
-          }}
-          onKeyDown={keys}
-        />
+        <span className="skill-complete">
+          <textarea
+            ref={input}
+            value={prompt}
+            rows={Math.min(6, Math.max(1, prompt.split('\n').length))}
+            placeholder={
+              data?.continues
+                ? 'Follow up… (Enter to send, Shift+Enter for a new line, / or $ for a skill)'
+                : 'Describe the edit… (Enter to send, Shift+Enter for a new line, / or $ for a skill)'
+            }
+            aria-label="Edit request"
+            spellCheck={false}
+            disabled={!agent}
+            {...complete.bind}
+            onKeyDown={keys}
+          />
+          {complete.menu}
+        </span>
         {data?.running ? (
           <button
             type="button"

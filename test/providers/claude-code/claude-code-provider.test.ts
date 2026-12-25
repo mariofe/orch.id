@@ -74,6 +74,28 @@ describe('ClaudeCodeProvider.run', () => {
     }
   });
 
+  it('uses an installed skill mentioned mid-sentence and ignores paths', async () => {
+    const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'orch-claude-inline-')));
+    const skill = path.join(root, '.claude/skills/orch-inline');
+    try {
+      await mkdir(skill, { recursive: true });
+      await writeFile(path.join(skill, 'SKILL.md'), '---\nname: orch-inline\n---\nInline body.');
+      const { runner, provider } = setup(() => ({
+        stdout: fixture('claude-code/success-structured.jsonl'),
+      }));
+      await run(provider, {
+        workingDirectory: root,
+        mode: 'read-only',
+        prompt: 'Review the layout in /tmp/x and src/app with /orch-inline, please.',
+      });
+      expect(runner.last.input).toContain('source="claude-skill:orch-inline"');
+      expect(runner.last.input).toContain('Inline body.');
+      expect(runner.last.input).not.toContain('unavailable');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('resolves an enabled plugin reference from a read-only task', async () => {
     const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'orch-claude-plugin-')));
     vi.stubEnv('CLAUDE_CONFIG_DIR', root);

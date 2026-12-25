@@ -162,11 +162,16 @@ worktree** to leave your checkout alone.
 Choose **Stay on current branch** under **Git checkout** to work directly on a
 clean, checked-out branch. The task starts from HEAD and leaves its edits
 uncommitted for review.
-Expand **Available skills** when creating a task or sending a quick edit to
-browse local skill descriptions and add a reference to the prompt. Quick Edit
-lists both agents' skills and lets you add those for the selected agent.
-Enabled Claude Code plugin skills appear with their plugin names. Project
-skills need to be present in the checkout the task uses.
+To use a skill in a task or a quick edit, type `/` (Claude Code) or `$` (Codex)
+in the prompt and pick one from the suggestions (arrow keys, then Enter or Tab;
+Escape closes them). Skills you used recently come first. **Browse skills**
+lists every local skill with its description and adds a reference sentence. The
+skills a prompt mentions appear as chips above it; remove one with its ×. In
+Quick edit a chip turns amber when the skill belongs to the other agent. Each
+agent only uses its own skills, so in a task with both agents, mention the skill
+for each one that should use it. Enabled Claude Code plugin skills appear with
+their plugin names (`/plugin:skill`). Project skills need to be present in the
+checkout the task uses.
 
 Press `N` for a new task or `/` to search the queue. Open a task to follow its
 execution path, inspect logs, diffs, validation and review, or act on an

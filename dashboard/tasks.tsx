@@ -1,8 +1,8 @@
-import { useState, type SubmitEvent, type RefObject } from 'react';
+import { useRef, useState, type SubmitEvent, type RefObject } from 'react';
 
 import { commonEfforts, EffortChoice, EffortLegend } from './effort.js';
 import { ModelSummary } from './models.js';
-import { PromptSkills } from './skills.js';
+import { PromptSkills, useProjectSkills, useSkillAutocomplete } from './skills.js';
 import type {
   ModelSettings,
   Overview,
@@ -359,6 +359,14 @@ export function NewTask({
   const [efforts, setEfforts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const requirementsInput = useRef<HTMLTextAreaElement>(null);
+  const skills = useProjectSkills(selectedProject || undefined);
+  const complete = useSkillAutocomplete({
+    skills: skills?.data,
+    value: requirements,
+    onChange: setRequirements,
+    textarea: requirementsInput,
+  });
   const roles =
     kind === 'auto' ? [...new Set(Object.values(overview.roles).flat())] : overview.roles[kind];
   async function submit(event: SubmitEvent<HTMLFormElement>) {
@@ -443,21 +451,25 @@ export function NewTask({
         </label>
         <label>
           Requirements
-          <textarea
-            name="requirements"
-            data-initial-focus
-            required
-            maxLength={24_000}
-            value={requirements}
-            onChange={(event) => {
-              setRequirements(event.target.value);
-            }}
-            rows={5}
-            placeholder="Describe the change or question. Include what a successful result should do."
-          />
+          <span className="skill-complete">
+            <textarea
+              ref={requirementsInput}
+              name="requirements"
+              data-initial-focus
+              required
+              maxLength={24_000}
+              value={requirements}
+              {...complete.bind}
+              onKeyDown={complete.onKeyDown}
+              rows={5}
+              placeholder="Describe the change or question. Include what a successful result should do. Type / or $ to add a skill."
+            />
+            {complete.menu}
+          </span>
         </label>
         <PromptSkills
-          projectId={selectedProject}
+          skills={skills}
+          hasProject={selectedProject !== ''}
           requirements={requirements}
           onChange={setRequirements}
           limit={24_000}

@@ -85,8 +85,11 @@ agent explains that it could not proceed. Claude Code's denials also appear as
 `diagnostic` warning events.
 
 In read-only Claude Code tasks, including Architect, request a local skill by
-its slash name with **Add to prompt** or write `Use the /skill-name skill`.
-orch.id supplies a bounded excerpt of the selected skill as reference text.
+its slash name: pick it from the `/` suggestions, use **Add to prompt**, or write
+`Use the /skill-name skill`. A `/name` anywhere in the request counts when a
+skill with that name is installed; explicit requests for a missing skill are
+reported to the agent. orch.id supplies a bounded excerpt of up to four selected
+skills as reference text.
 Native skill invocation, frontmatter permissions, and shell snippets are
 inactive. The same read-only tool list applies throughout.
 
