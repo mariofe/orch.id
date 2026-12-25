@@ -152,6 +152,13 @@ function assertCapabilities(provider: AgentProvider, request: AgentRequest): voi
       throw unsupported(`model "${request.model}" (available: ${caps.models.join(', ')})`);
     }
   }
+  if (request.effort !== undefined && !caps.reasoningEfforts?.includes(request.effort)) {
+    throw unsupported(
+      caps.reasoningEfforts?.length
+        ? `reasoning effort "${request.effort}" (available: ${caps.reasoningEfforts.join(', ')})`
+        : 'setting the reasoning effort',
+    );
+  }
   if (request.sessionId !== undefined && !caps.sessionResume) throw unsupported('session resume');
   if (request.outputSchema !== undefined && !caps.structuredOutput) {
     throw unsupported('structured output');

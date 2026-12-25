@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { z } from 'zod';
 
+import { ReasoningEffortSchema, type ReasoningEffort } from '../core/agent/request.js';
 import { HarnessError } from '../core/errors.js';
 
 /**
@@ -68,6 +69,8 @@ export const WorkflowSettingsSchema = z.strictObject({
   agents: z.partialRecord(RoleEnum, ProviderIdSchema).optional(),
   /** Model per role (the provider's default when unset). */
   models: z.partialRecord(RoleEnum, ModelNameSchema).optional(),
+  /** Reasoning effort per role (the provider's default when unset). */
+  efforts: z.partialRecord(RoleEnum, ReasoningEffortSchema).optional(),
   /** Milliseconds per agent role, plus `validation` for the whole validation step. */
   timeouts: z.partialRecord(z.enum([...WORKFLOW_ROLES, 'validation']), TimeoutSchema).optional(),
   /** Correction rounds after the first implementation (fix, feature): 0 or 1. */
@@ -147,6 +150,8 @@ export const ResolvedWorkflowSettingsSchema = z.strictObject({
   kind: z.enum(WORKFLOW_KINDS),
   agents: z.partialRecord(RoleEnum, z.string()),
   models: z.partialRecord(RoleEnum, z.string()),
+  /** Absent in settings stored before efforts existed. */
+  efforts: z.partialRecord(RoleEnum, ReasoningEffortSchema).default({}),
   timeouts: z.partialRecord(z.enum([...WORKFLOW_ROLES, 'validation']), z.number()),
   maxCorrections: z.number().int(),
   maxRevisions: z.number().int(),
@@ -175,6 +180,7 @@ export function resolveWorkflowSettings(
   const origins: Record<string, SettingsLayerName> = {};
   const agents: Partial<Record<WorkflowRole, string>> = {};
   const models: Partial<Record<WorkflowRole, string>> = {};
+  const efforts: Partial<Record<WorkflowRole, ReasoningEffort>> = {};
   const timeouts: Partial<Record<WorkflowRole | 'validation', number>> = {};
   for (const role of roles) {
     agents[role] = DEFAULT_AGENTS[role];
@@ -206,6 +212,11 @@ export function resolveWorkflowSettings(
         if (model !== undefined) {
           models[role] = model;
           origins[`models.${role}`] = layer.name;
+        }
+        const effort = block.efforts?.[role];
+        if (effort !== undefined) {
+          efforts[role] = effort;
+          origins[`efforts.${role}`] = layer.name;
         }
         const timeout = block.timeouts?.[role];
         if (timeout !== undefined) {
@@ -248,6 +259,7 @@ export function resolveWorkflowSettings(
     kind,
     agents,
     models,
+    efforts,
     timeouts,
     maxCorrections,
     maxRevisions,

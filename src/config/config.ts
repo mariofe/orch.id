@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { CompactionConfigSchema } from '../context/compaction.js';
 import { AGENT_ROLES, CONTEXT_CATEGORIES } from '../context/types.js';
 
+import { ReasoningEffortSchema } from '../core/agent/request.js';
 import { ConfigError } from '../core/errors.js';
 import { PricingConfigSchema } from '../costs/pricing.js';
 import { RoutingConfigSchema } from '../routing/config.js';
@@ -34,6 +35,8 @@ const providerBase = {
 
 const ClaudeCodeConfigSchema = z.strictObject({
   ...providerBase,
+  /** Reasoning effort when a request names none (`claude --effort`); the CLI's default otherwise. */
+  effort: ReasoningEffortSchema.exclude(['minimal']).optional(),
   /**
    * Extra Claude Code permission rules granted in `write` mode only, e.g.
    * `"Bash(npm test)"`. Never applied to read-only runs.
@@ -43,6 +46,8 @@ const ClaudeCodeConfigSchema = z.strictObject({
 
 const CodexConfigSchema = z.strictObject({
   ...providerBase,
+  /** Reasoning effort when a request names none; Codex's `model_reasoning_effort` otherwise. */
+  effort: ReasoningEffortSchema.optional(),
   /**
    * Pass `--skip-git-repo-check`, letting Codex run outside a Git repository
    * or trusted directory. Off by default: the check is a safety net.

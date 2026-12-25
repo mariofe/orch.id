@@ -9,7 +9,9 @@ import {
   type WorkflowKind,
   type WorkflowsSettings,
 } from '../config/settings.js';
+import { RECOMMENDED_EFFORTS } from '../config/efforts.js';
 import type { Container } from '../container.js';
+import { REASONING_EFFORTS } from '../core/agent/request.js';
 import { HarnessError } from '../core/errors.js';
 import type { ApprovalHandler, ApprovalRequest } from '../orchestration/approvals.js';
 import type { WorkflowEvent, WorkflowEventListener } from '../orchestration/events.js';
@@ -68,6 +70,7 @@ export interface ExecutionFlags {
   readonly provider?: string;
   readonly agent?: string[];
   readonly model?: string[];
+  readonly effort?: string[];
   readonly timeout?: string;
   readonly maxCorrections?: number;
   readonly maxRevisions?: number;
@@ -88,6 +91,11 @@ export function addAgentOptions(command: Command, kind: WorkflowKind | 'any'): C
     .option(
       '-m, --model <[role=]model>',
       'model for every role, or for one role; repeatable',
+      collect,
+    )
+    .option(
+      '-e, --effort <[role=]level>',
+      `reasoning effort for every role, or for one role; repeatable. ${effortHelp()}`,
       collect,
     )
     .option('-t, --timeout <duration>', 'time limit per agent step, e.g. 20m or 1h')
@@ -114,6 +122,7 @@ export function executionSettings(kind: WorkflowKind, flags: ExecutionFlags): Wo
   const roles = ROLES_OF[kind];
   const agents: Record<string, string> = {};
   const models: Record<string, string> = {};
+  const efforts: Record<string, string> = {};
   const timeouts: Record<string, number> = {};
   if (flags.provider !== undefined) for (const role of roles) agents[role] = flags.provider;
   for (const entry of flags.agent ?? []) {
@@ -126,6 +135,11 @@ export function executionSettings(kind: WorkflowKind, flags: ExecutionFlags): Wo
     const [first, second] = splitAssignment(entry, '--model');
     if (second === undefined) for (const role of roles) models[role] = first;
     else models[checkRole(kind, first, '--model')] = second;
+  }
+  for (const entry of flags.effort ?? []) {
+    const [first, second] = splitAssignment(entry, '--effort');
+    if (second === undefined) for (const role of roles) efforts[role] = first;
+    else efforts[checkRole(kind, first, '--effort')] = second;
   }
   if (flags.timeout !== undefined) {
     const ms = duration(flags.timeout, '--timeout');
@@ -141,6 +155,7 @@ export function executionSettings(kind: WorkflowKind, flags: ExecutionFlags): Wo
   const candidate = {
     ...(Object.keys(agents).length > 0 && { agents }),
     ...(Object.keys(models).length > 0 && { models }),
+    ...(Object.keys(efforts).length > 0 && { efforts }),
     ...(Object.keys(timeouts).length > 0 && { timeouts }),
     ...(flags.maxCorrections !== undefined && { maxCorrections: flags.maxCorrections }),
     ...(flags.maxRevisions !== undefined && { maxRevisions: flags.maxRevisions }),
@@ -160,6 +175,14 @@ export function executionSettings(kind: WorkflowKind, flags: ExecutionFlags): Wo
     );
   }
   return { [kind]: parsed.data };
+}
+
+/** The levels and the per-phase suggestion, for `--help`. */
+function effortHelp(): string {
+  const suggested = Object.entries(RECOMMENDED_EFFORTS)
+    .map(([role, effort]) => `${role} ${effort}`)
+    .join(', ');
+  return `Levels: ${REASONING_EFFORTS.join(', ')} (minimal: Codex only). Higher thinks longer and costs more tokens. Suggested: ${suggested}`;
 }
 
 function splitAssignment(entry: string, flag: string): [string, string | undefined] {

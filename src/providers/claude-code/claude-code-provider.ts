@@ -8,7 +8,7 @@ import type {
   ProviderHealth,
   ProviderUsageWindow,
 } from '../../core/agent/provider.js';
-import type { AgentRequest } from '../../core/agent/request.js';
+import type { AgentRequest, ReasoningEffort } from '../../core/agent/request.js';
 import type { AgentResponse } from '../../core/agent/response.js';
 import { redactSecrets } from '../../core/redact.js';
 import { ProcessSpawnError } from '../../infrastructure/process/execa-process-runner.js';
@@ -24,7 +24,7 @@ import {
 } from '../shared/responses.js';
 import { assertNoBypassFlags } from '../shared/safety.js';
 import { readOnlyClaudePrompt } from './read-only-skills.js';
-import { buildClaudeArgs, CLAUDE_REQUIRED_FLAGS } from './args.js';
+import { buildClaudeArgs, CLAUDE_REASONING_EFFORTS, CLAUDE_REQUIRED_FLAGS } from './args.js';
 import { readClaudeUsageLimits } from './account-usage.js';
 import { ClaudeStreamParser } from './stream.js';
 
@@ -34,6 +34,7 @@ export interface ClaudeCodeProviderOptions {
   readonly executable?: string;
   readonly defaultTimeoutMs?: number;
   readonly defaultModel?: string;
+  readonly defaultEffort?: ReasoningEffort;
   /** Extra permission rules granted in write mode, e.g. `Bash(npm test)`. */
   readonly allowedTools?: readonly string[];
 }
@@ -60,22 +61,27 @@ export class ClaudeCodeProvider implements AgentProvider {
     writeMode: true,
     streaming: true,
     tokenUsage: true,
+    reasoningEfforts: CLAUDE_REASONING_EFFORTS,
   };
   readonly defaultTimeoutMs: number | undefined;
   /** The model for requests without one; changeable at runtime (e.g. from the dashboard). */
   defaultModel: string | undefined;
+  /** The effort for requests without one; changeable at runtime too. */
+  defaultEffort: ReasoningEffort | undefined;
   readonly #executable: string;
 
   constructor(private readonly options: ClaudeCodeProviderOptions) {
     this.#executable = options.executable ?? 'claude';
     this.defaultTimeoutMs = options.defaultTimeoutMs;
     this.defaultModel = options.defaultModel;
+    this.defaultEffort = options.defaultEffort;
   }
 
   async run(request: AgentRequest, context: AgentRunContext): Promise<AgentResponse> {
     const args = buildClaudeArgs(request, {
       allowedTools: this.options.allowedTools ?? [],
       ...(this.defaultModel !== undefined && { defaultModel: this.defaultModel }),
+      ...(this.defaultEffort !== undefined && { defaultEffort: this.defaultEffort }),
       ...(context.outputJsonSchema && { outputJsonSchema: context.outputJsonSchema }),
     });
     assertNoBypassFlags(args);

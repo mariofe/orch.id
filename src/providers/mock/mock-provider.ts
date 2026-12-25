@@ -7,7 +7,7 @@ import type {
   AgentRunContext,
   ProviderHealth,
 } from '../../core/agent/provider.js';
-import type { AgentRequest } from '../../core/agent/request.js';
+import { REASONING_EFFORTS, type AgentRequest } from '../../core/agent/request.js';
 import type { AgentResponse, TokenUsage } from '../../core/agent/response.js';
 
 /** Scripted outcome of one mock call. Every field is optional. */
@@ -71,6 +71,7 @@ const ALL_CAPABILITIES: AgentCapabilities = {
   writeMode: true,
   streaming: true,
   tokenUsage: true,
+  reasoningEfforts: REASONING_EFFORTS,
 };
 
 /**

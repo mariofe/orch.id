@@ -1,5 +1,5 @@
 import type { AgentProviderEvent } from './events.js';
-import type { AgentRequest } from './request.js';
+import type { AgentRequest, ReasoningEffort } from './request.js';
 import type { AgentResponse } from './response.js';
 
 /**
@@ -12,6 +12,8 @@ export interface AgentCapabilities {
   readonly modelSelection: boolean;
   /** If set, only these model names are accepted. */
   readonly models?: readonly string[];
+  /** Reasoning efforts `request.effort` may take; absent means none can be set. */
+  readonly reasoningEfforts?: readonly ReasoningEffort[];
   /** Returns session ids and honours `request.sessionId`. */
   readonly sessionResume: boolean;
   /** Honours `request.outputSchema` and returns `structuredOutput`. */

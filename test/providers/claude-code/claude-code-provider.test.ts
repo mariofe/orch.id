@@ -344,7 +344,7 @@ describe('ClaudeCodeProvider.run', () => {
 });
 
 describe('ClaudeCodeProvider.checkHealth', () => {
-  const HELP = `Usage: claude [options]\n  --print\n  --output-format <format>\n  --verbose\n  --permission-prompts <target>\n  --permission-mode <mode>\n  --strict-mcp-config\n  --no-chrome\n  --tools <tools...>\n  --allowedTools, --allowed-tools <tools...>\n  --model <model>\n  -r, --resume [value]\n  --json-schema <schema>\n`;
+  const HELP = `Usage: claude [options]\n  --print\n  --output-format <format>\n  --verbose\n  --permission-prompts <target>\n  --permission-mode <mode>\n  --strict-mcp-config\n  --no-chrome\n  --tools <tools...>\n  --allowedTools, --allowed-tools <tools...>\n  --model <model>\n  --effort <level>\n  -r, --resume [value]\n  --json-schema <schema>\n`;
   const AUTH = JSON.stringify({
     loggedIn: true,
     authMethod: 'claude.ai',

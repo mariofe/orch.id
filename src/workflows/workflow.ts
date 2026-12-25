@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import type { AgentErrorCode } from '../core/agent/errors.js';
-import type { AgentExecutionMode } from '../core/agent/request.js';
+import type { AgentExecutionMode, ReasoningEffort } from '../core/agent/request.js';
 import { HarnessError } from '../core/errors.js';
 import type { ContextManifest } from '../context/types.js';
 import type { StepAttemptRecord } from '../persistence/run-store.js';
@@ -204,6 +204,7 @@ export interface AgentStep<TInput, TOut> extends StepBase<TInput, TOut> {
   /** Provider id; falls back to the workflow's, then the engine's default agent. */
   readonly agent?: string;
   readonly model?: string;
+  readonly effort?: ReasoningEffort;
   /** Fixed permission level. The run must allow writes for `write` steps. */
   readonly mode: AgentExecutionMode;
   /** True when `outputSchema` is sent to the agent as a structured-output contract. */

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { z } from 'zod';
 
 import { WORKFLOW_KINDS, WORKFLOW_ROLES, WorkflowSettingsSchema } from '../config/settings.js';
+import { ReasoningEffortSchema } from '../core/agent/request.js';
 import { HarnessError } from '../core/errors.js';
 import { MemoryOperationSchema } from '../memory/updates.js';
 import { DashboardError, type DashboardService } from './service.js';
@@ -26,7 +27,7 @@ const TaskCreate = z.strictObject({
   base: z.string().trim().min(1).max(240).optional(),
   projectCheckout: z.boolean().optional(),
   stayOnBranch: z.boolean().optional(),
-  settings: WorkflowSettingsSchema.pick({ agents: true, models: true }).default({}),
+  settings: WorkflowSettingsSchema.pick({ agents: true, models: true, efforts: true }).default({}),
 });
 const MemoryEdit = z.strictObject({
   summary: z.string().trim().min(1).max(500),
@@ -43,6 +44,7 @@ const QuickEditCreate = z.strictObject({
   projectId: z.string().max(100),
   providerId: z.string().max(100),
   model: z.string().max(200).nullable().optional(),
+  effort: ReasoningEffortSchema.nullable().optional(),
   prompt: z.string().trim().min(1).max(60_000),
   conversationId: z.uuid().optional(),
 });
@@ -252,10 +254,26 @@ async function api(
         role: z.enum(WORKFLOW_ROLES),
         agent: z.string().max(100).nullable(),
         model: z.string().max(200).nullable(),
+        effort: z.string().max(20).nullable().default(null),
       })
       .parse(await body(request));
-    return ok(await service.setPhaseDefault(input.scope, input.role, input.agent, input.model));
+    return ok(
+      await service.setPhaseDefault(
+        input.scope,
+        input.role,
+        input.agent,
+        input.model,
+        input.effort,
+      ),
+    );
   }
+  if (resource === 'models' && id && action === 'effort' && method === 'PUT')
+    return ok(
+      await service.setProviderEffort(
+        id,
+        z.strictObject({ effort: z.string().max(20).nullable() }).parse(await body(request)).effort,
+      ),
+    );
   if (resource === 'models' && id && action === undefined && method === 'PUT')
     return ok(
       await service.setProviderModel(

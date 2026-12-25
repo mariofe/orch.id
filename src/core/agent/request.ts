@@ -7,6 +7,16 @@ export const AgentExecutionModeSchema = z.enum(['read-only', 'write']);
 export type AgentExecutionMode = z.infer<typeof AgentExecutionModeSchema>;
 
 /**
+ * How much the model reasons before answering, lowest first. Providers list
+ * the levels they accept in `capabilities.reasoningEfforts`. Levels that make
+ * the CLI start its own sub-agents or keep working on its own (Codex `ultra`,
+ * `persistent`) are left out on purpose: they multiply token use unseen.
+ */
+export const REASONING_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export const ReasoningEffortSchema = z.enum(REASONING_EFFORTS);
+export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>;
+
+/**
  * Runtime validation for agent requests. Strict: unknown keys (typos such as
  * `cwd`) are rejected rather than silently ignored.
  */
@@ -19,6 +29,8 @@ export const AgentRequestSchema = z.strictObject({
     .refine((p) => path.isAbsolute(p), 'Working directory must be an absolute path'),
   /** Provider-specific model name; the provider default is used when omitted. */
   model: z.string().min(1).optional(),
+  /** Reasoning effort; the provider's (or model's) default when omitted. */
+  effort: ReasoningEffortSchema.optional(),
   /** Continue an existing provider session. */
   sessionId: z.string().min(1).optional(),
   mode: AgentExecutionModeSchema.default('read-only'),

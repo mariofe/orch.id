@@ -2204,6 +2204,60 @@ button.model-pill:hover {
   font-size: 12px;
   font-weight: 470;
 }
+.model-field-label {
+  margin-top: 4px;
+}
+.effort-choice {
+  display: grid;
+  gap: 6px;
+}
+.effort-choice select {
+  border: 1px solid var(--control-line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  min-height: 35px;
+  padding: 6px 8px;
+  font-size: 13px;
+}
+.effort-hint {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 470;
+  line-height: 1.45;
+  text-transform: none;
+}
+.effort-recommendation {
+  color: var(--ink);
+}
+.effort-legend {
+  font-size: 13px;
+}
+.effort-legend summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.effort-legend dl {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0;
+}
+.effort-legend dl div {
+  display: grid;
+  grid-template-columns: 90px 1fr;
+  gap: 8px;
+}
+.effort-legend dt {
+  font-weight: 600;
+}
+.effort-legend dd {
+  margin: 0;
+  color: var(--muted);
+}
+.effort-legend p {
+  color: var(--muted);
+  margin: 0;
+}
 .model-editor-file {
   display: flex;
   align-items: center;

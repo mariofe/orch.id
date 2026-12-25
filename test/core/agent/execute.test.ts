@@ -95,6 +95,27 @@ describe('executeAgent', () => {
       });
     });
 
+    it('rejects a reasoning effort the provider does not list', async () => {
+      const none = new MockAgentProvider({ capabilities: { reasoningEfforts: [] } });
+      await expect(executeAgent(none, { ...base, effort: 'high' })).rejects.toThrow(
+        /setting the reasoning effort/,
+      );
+      const some = new MockAgentProvider({ capabilities: { reasoningEfforts: ['low', 'high'] } });
+      await expect(executeAgent(some, { ...base, effort: 'max' })).rejects.toThrow(
+        /available: low, high/,
+      );
+      expect(some.calls).toHaveLength(0);
+      await executeAgent(some, { ...base, effort: 'high' });
+      expect(some.calls[0]?.request.effort).toBe('high');
+    });
+
+    it('rejects an effort outside the known levels as an invalid request', async () => {
+      const provider = new MockAgentProvider();
+      await expect(
+        executeAgent(provider, { ...base, effort: 'ultra' as 'max' }),
+      ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    });
+
     it('allows read-only requests on a provider without write mode', async () => {
       const provider = new MockAgentProvider({ capabilities: { writeMode: false } });
       expect((await executeAgent(provider, base)).status).toBe('succeeded');

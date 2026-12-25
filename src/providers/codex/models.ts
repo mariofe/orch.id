@@ -5,6 +5,7 @@ import path from 'node:path';
 import { z } from 'zod';
 
 import type { ModelOption } from '../shared/model-options.js';
+import { CODEX_REASONING_EFFORTS } from './args.js';
 
 const CacheSchema = z.looseObject({
   models: z.array(
@@ -14,6 +15,11 @@ const CacheSchema = z.looseObject({
       description: z.string().max(300).nullish(),
       visibility: z.string().nullish(),
       priority: z.number().nullish(),
+      default_reasoning_level: z.string().max(40).nullish(),
+      supported_reasoning_levels: z
+        .array(z.looseObject({ effort: z.string().max(40) }))
+        .max(20)
+        .nullish(),
     }),
   ),
 });
@@ -41,9 +47,17 @@ export async function readCodexModelOptions(
     .filter((m) => m.visibility !== 'hide')
     .sort((a, b) => (a.priority ?? Infinity) - (b.priority ?? Infinity))
     .slice(0, 50)
-    .map((m) => ({
-      value: m.slug,
-      label: m.display_name ?? m.slug,
-      description: m.description ?? '',
-    }));
+    .map((m) => {
+      // Only levels the harness can pass on; `ultra` and `persistent` are left out.
+      const efforts = (m.supported_reasoning_levels ?? [])
+        .map((level) => level.effort)
+        .filter((effort) => (CODEX_REASONING_EFFORTS as readonly string[]).includes(effort));
+      return {
+        value: m.slug,
+        label: m.display_name ?? m.slug,
+        description: m.description ?? '',
+        ...(efforts.length > 0 && { efforts }),
+        ...(m.default_reasoning_level && { defaultEffort: m.default_reasoning_level }),
+      };
+    });
 }

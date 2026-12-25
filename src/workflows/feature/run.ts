@@ -1,4 +1,5 @@
 import { ContextBuilder } from '../../context/builder.js';
+import type { ReasoningEffort } from '../../core/agent/request.js';
 import { CompactionConfigSchema } from '../../context/compaction.js';
 import type { RecordStore } from '../../persistence/record-store.js';
 import type { ProjectKnowledgeStore } from '../../context/knowledge.js';
@@ -146,6 +147,7 @@ export interface DevelopmentRunOptions {
   readonly approve?: ApprovalHandler;
   readonly agents?: Partial<Record<FeatureRole, string>>;
   readonly models?: Partial<Record<FeatureRole, string>>;
+  readonly efforts?: Partial<Record<FeatureRole, ReasoningEffort>>;
   readonly maxCorrections?: number;
   readonly taskId?: string;
   readonly projectCheckout?: boolean;
@@ -217,6 +219,7 @@ export async function runDevelopmentWorkflow(
     base: options.base,
     agents: { ...pick(defaults.agents), ...definedOnly(options.agents ?? {}) },
     models: { ...pick(defaults.models), ...definedOnly(options.models ?? {}) },
+    efforts: { ...pick(defaults.efforts), ...definedOnly(options.efforts ?? {}) },
     maxCorrections: options.maxCorrections ?? defaults.maxCorrections,
     maxRevisions: 0,
     timeouts,
@@ -342,6 +345,7 @@ function buildWorkflow(
     workspaces: deps.workspaces,
     agents: task.agents as Partial<Record<FeatureRole, string>>,
     models: task.models as Partial<Record<FeatureRole, string>>,
+    efforts: task.efforts as Partial<Record<FeatureRole, ReasoningEffort>>,
     maxCorrections: task.maxCorrections,
     ...options.workflowOptions,
     // Stored timeouts: a resumed run keeps the limits it started with.
@@ -394,11 +398,11 @@ function pick<K extends string, V>(record: Partial<Record<K, V>>): Partial<Recor
   return result;
 }
 
-function definedOnly(
-  value: Partial<Record<FeatureRole, string | undefined>>,
-): Partial<Record<FeatureRole, string>> {
-  const result: Partial<Record<FeatureRole, string>> = {};
-  for (const [role, id] of Object.entries(value) as [FeatureRole, string | undefined][]) {
+function definedOnly<V extends string>(
+  value: Partial<Record<FeatureRole, V | undefined>>,
+): Partial<Record<FeatureRole, V>> {
+  const result: Partial<Record<FeatureRole, V>> = {};
+  for (const [role, id] of Object.entries(value) as [FeatureRole, V | undefined][]) {
     if (id !== undefined) result[role] = id;
   }
   return result;

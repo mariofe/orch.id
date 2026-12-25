@@ -1,6 +1,7 @@
 import { useState, type SyntheticEvent } from 'react';
 
 import type { ModelSettings, Overview, WorkflowKind } from '../src/dashboard/types.js';
+import { commonEfforts, EffortChoice, EffortLegend } from './effort.js';
 import { api, Dialog, Icon, messageOf, Notice } from './ui.js';
 
 const OTHER = '\u0000other';
@@ -95,11 +96,18 @@ function PhaseDefaultForm({
   const saved = settings.phaseDefaults[scope];
   const [agent, setAgent] = useState(saved?.agents?.[role] ?? '');
   const [model, setModel] = useState(saved?.models?.[role] ?? '');
+  const [effort, setEffort] = useState<string>(saved?.efforts?.[role] ?? '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   const providerId =
     agent || (scope !== 'defaults' ? settings.phaseDefaults.defaults?.agents?.[role] : undefined);
-  const choices = settings.providers.find((provider) => provider.id === providerId)?.options ?? [];
+  const provider = settings.providers.find((p) => p.id === providerId);
+  const choices = provider?.options ?? [];
+  const efforts =
+    choices.find((o) => o.value === model.trim())?.efforts ??
+    provider?.efforts ??
+    commonEfforts(settings.providers.map((p) => p.efforts));
+  const guide = settings.effortGuide;
   async function submit(event: SyntheticEvent) {
     event.preventDefault();
     setSaving(true);
@@ -110,6 +118,7 @@ function PhaseDefaultForm({
         role,
         agent: agent || null,
         model: model.trim() || null,
+        effort: effort || null,
       });
       onSaved();
       onClose();
@@ -159,6 +168,19 @@ function PhaseDefaultForm({
           </datalist>
         </label>
       </div>
+      <label>
+        Reasoning effort
+        <EffortChoice
+          guide={guide}
+          efforts={efforts}
+          value={effort}
+          onChange={setEffort}
+          recommended={guide.recommended[role]}
+          reason={guide.reasons[role]}
+          defaultLabel="Inherit effort"
+          label={`${role} reasoning effort`}
+        />
+      </label>
       <p className="model-editor-file">
         Saved in <code>{settings.configFile}</code>
       </p>
@@ -234,6 +256,38 @@ function ModelChoice({
   );
 }
 
+/** A provider's default effort: the levels its chosen model accepts, and that model's own default. */
+function ProviderEffort({
+  settings,
+  provider,
+  model,
+  value,
+  onChange,
+}: {
+  settings: ModelSettings;
+  provider: ModelSettings['providers'][number];
+  model: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const option = provider.options.find((o) => o.value === model);
+  const modelDefault = settings.effortGuide.levels.find((l) => l.value === option?.defaultEffort);
+  return (
+    <EffortChoice
+      guide={settings.effortGuide}
+      efforts={option?.efforts ?? provider.efforts}
+      value={value}
+      onChange={onChange}
+      recommended="medium"
+      reason="A good default; phases that decide more (plans, reviews, designs) can go higher."
+      defaultLabel={
+        modelDefault ? `Model default (${modelDefault.label})` : 'CLI default (its config)'
+      }
+      label={`${provider.name} reasoning effort`}
+    />
+  );
+}
+
 /** Shows the config file in the system file manager. Icon only. */
 export function RevealConfigButton({ settings }: { settings: ModelSettings }) {
   const [error, setError] = useState<string>();
@@ -269,6 +323,9 @@ export function ModelEditor({
   const [values, setValues] = useState<Record<string, string>>(() =>
     Object.fromEntries(settings.providers.map((p) => [p.id, p.model ?? ''])),
   );
+  const [efforts, setEfforts] = useState<Record<string, string>>(() =>
+    Object.fromEntries(settings.providers.map((p) => [p.id, p.effort ?? ''])),
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   const submit = async (event: SyntheticEvent) => {
@@ -281,6 +338,13 @@ export function ModelEditor({
         if (next === (p.model ?? '')) continue;
         await api(`/models/${encodeURIComponent(p.id)}`, 'PUT', {
           model: next === '' ? null : next,
+        });
+      }
+      for (const p of settings.providers) {
+        const next = efforts[p.id] ?? '';
+        if (next === (p.effort ?? '')) continue;
+        await api(`/models/${encodeURIComponent(p.id)}/effort`, 'PUT', {
+          effort: next === '' ? null : next,
         });
       }
       onSaved();
@@ -308,11 +372,25 @@ export function ModelEditor({
                 setValues((current) => ({ ...current, [p.id]: value }));
               }}
             />
+            <span className="model-field-label">Reasoning</span>
+            <ProviderEffort
+              settings={settings}
+              provider={p}
+              model={(values[p.id] ?? '').trim()}
+              value={efforts[p.id] ?? ''}
+              onChange={(value) => {
+                setEfforts((current) => ({ ...current, [p.id]: value }));
+              }}
+            />
           </div>
         ))}
+        <EffortLegend
+          guide={settings.effortGuide}
+          efforts={[...new Set(settings.providers.flatMap((p) => p.efforts))]}
+        />
         <p>
           Used for tasks started from now on, here and in the CLI. Leave a field empty to use the
-          CLI&apos;s own default. A model chosen for a single task still wins.
+          CLI&apos;s own default. A model or effort chosen for a phase or a single task still wins.
         </p>
         {error && <Notice>{error}</Notice>}
         <div className="dialog-actions">
@@ -360,7 +438,7 @@ export function ModelPills({
         const title = `${
           missing
             ? `${p.name} has no model set in ${settings.configFile}: it uses its CLI's default model.`
-            : `${p.name} uses ${p.model} (set in ${settings.configFile}).`
+            : `${p.name} uses ${p.model}${p.effort ? ` at ${p.effort} reasoning effort` : ''} (set in ${settings.configFile}).`
         } Click to change.`;
         return (
           <button
@@ -375,7 +453,10 @@ export function ModelPills({
           >
             <Icon name={missing ? 'alert' : 'zap'} size={13} />
             <span className="model-provider">{p.name}</span>
-            <code>{p.model ?? 'CLI default'}</code>
+            <code>
+              {p.model ?? 'CLI default'}
+              {p.effort && ` · ${p.effort}`}
+            </code>
           </button>
         );
       })}
@@ -510,6 +591,7 @@ export function ModelSummary({ settings }: { settings: ModelSettings | undefined
           {index > 0 && ' · '}
           {p.name}{' '}
           <code className={p.model === null ? 'warn' : ''}>{p.model ?? 'CLI default'}</code>
+          {p.effort && <> at {p.effort}</>}
         </span>
       ))}
       {settings.roleModels.map((r) => (

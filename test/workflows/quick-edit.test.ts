@@ -35,6 +35,7 @@ describe('QuickEditService', () => {
       repository: path.join(repo.root, 'src'),
       providerId: 'codex',
       model: 'small-model',
+      effort: 'low',
       prompt: 'Empty app.ts',
     });
 
@@ -54,6 +55,7 @@ describe('QuickEditService', () => {
       mode: 'write',
       workingDirectory: repo.root,
       model: 'small-model',
+      effort: 'low',
     });
     expect(call?.request.prompt).toMatch(/Do not commit[\s\S]*Request:\nEmpty app\.ts$/);
     // Nothing committed, branch unchanged, the person's edit kept.

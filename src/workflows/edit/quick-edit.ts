@@ -1,6 +1,7 @@
 import { executeAgent } from '../../core/agent/execute.js';
 import type { AgentExecutionEventListener } from '../../core/agent/events.js';
 import type { AgentRegistry } from '../../core/agent/registry.js';
+import type { ReasoningEffort } from '../../core/agent/request.js';
 import type { AgentResponse } from '../../core/agent/response.js';
 import { HarnessError } from '../../core/errors.js';
 import type { Logger } from '../../core/logger.js';
@@ -15,6 +16,8 @@ export interface QuickEditRequest {
   /** The agent the person chose. No fallback to another provider. */
   readonly providerId: string;
   readonly model?: string | undefined;
+  /** Reasoning effort for this turn; the provider's default when absent. */
+  readonly effort?: ReasoningEffort | undefined;
   /** What the person typed. */
   readonly prompt: string;
   /** Continue this provider session (a follow-up in the same quick-edit conversation). */
@@ -85,6 +88,7 @@ export class QuickEditService {
           workingDirectory: info.root,
           mode: 'write',
           ...(request.model && { model: request.model }),
+          ...(request.effort && { effort: request.effort }),
           ...(request.sessionId && { sessionId: request.sessionId }),
           ...(request.signal && { signal: request.signal }),
         },

@@ -3,6 +3,11 @@ import path from 'node:path';
 
 import { HarnessConfigSchema } from '../config/config.js';
 import { ModelNameSchema, type WorkflowKind, type WorkflowRole } from '../config/settings.js';
+import {
+  REASONING_EFFORTS,
+  ReasoningEffortSchema,
+  type ReasoningEffort,
+} from '../core/agent/request.js';
 import { HarnessError } from '../core/errors.js';
 import { writeFileAtomic } from '../persistence/atomic-file.js';
 import { FileLeases, StoreError } from '../persistence/record-store.js';
@@ -35,6 +40,36 @@ export function parseModelName(input: unknown): string | null {
   return parsed.data;
 }
 
+/** A reasoning effort the config accepts, or null for "the default". */
+export function parseEffort(input: unknown): ReasoningEffort | null {
+  if (input === null || input === '') return null;
+  const parsed = ReasoningEffortSchema.safeParse(input);
+  if (!parsed.success) {
+    throw new ModelConfigError(
+      400,
+      `The reasoning effort must be one of: ${REASONING_EFFORTS.join(', ')}`,
+    );
+  }
+  return parsed.data;
+}
+
+/**
+ * Sets `providers.<id>.effort` (null removes it), like `writeProviderModel`.
+ */
+export async function writeProviderEffort(
+  file: string,
+  providerId: string,
+  effort: ReasoningEffort | null,
+): Promise<void> {
+  await updateConfig(file, (raw) => {
+    const providers = object(raw['providers']);
+    const settings = { ...object(providers[providerId]) };
+    if (effort === null) delete settings['effort'];
+    else settings['effort'] = effort;
+    return withBlock(raw, 'providers', withBlock(providers, providerId, settings));
+  });
+}
+
 /**
  * Sets `providers.<id>.model` in a config file (null removes it), keeping every
  * other key as written. Refuses a file that isn't valid JSON instead of replacing
@@ -60,6 +95,7 @@ export async function writeRoleDefaults(
   role: WorkflowRole,
   agent: string | null,
   model: string | null,
+  effort: ReasoningEffort | null = null,
 ): Promise<void> {
   await updateConfig(file, (raw) => {
     const workflows = object(raw['workflows']);
@@ -67,6 +103,7 @@ export async function writeRoleDefaults(
     for (const [field, value] of [
       ['agents', agent],
       ['models', model],
+      ['efforts', effort],
     ] as const) {
       const entries = object(settings[field]);
       const { [role]: _removed, ...inherited } = entries;

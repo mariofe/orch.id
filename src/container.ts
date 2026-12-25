@@ -41,6 +41,7 @@ import {
   type FeatureTaskState,
 } from './workflows/feature/task-state.js';
 import { defaultHarnessHome } from './config/settings.js';
+import type { ReasoningEffort } from './core/agent/request.js';
 import type { AgentProvider } from './core/agent/provider.js';
 import {
   FileCancellationRequests,
@@ -67,6 +68,8 @@ export interface Container {
    * from now on, for routing and for agent calls. Changes only this process.
    */
   setProviderModel(providerId: ConfiguredProviderId, model: string | null): void;
+  /** Sets a provider's default reasoning effort for runs started from now on. */
+  setProviderEffort(providerId: ConfiguredProviderId, effort: ReasoningEffort | null): void;
   /** Models a person can pick for a built-in provider (may be empty). Reads only. */
   modelOptions(providerId: ConfiguredProviderId): Promise<readonly ModelOption[]>;
   /** Data directory outside repositories (global config, state, worktrees, logs). */
@@ -139,6 +142,7 @@ export function createContainer(
         allowedTools: claude.allowedTools,
         ...(claude.executable !== undefined && { executable: claude.executable }),
         ...(claude.model !== undefined && { defaultModel: claude.model }),
+        ...(claude.effort !== undefined && { defaultEffort: claude.effort }),
       }),
       new CodexProvider({
         processRunner,
@@ -146,6 +150,7 @@ export function createContainer(
         skipGitRepoCheck: codex.skipGitRepoCheck,
         ...(codex.executable !== undefined && { executable: codex.executable }),
         ...(codex.model !== undefined && { defaultModel: codex.model }),
+        ...(codex.effort !== undefined && { defaultEffort: codex.effort }),
       }),
     ],
   );
@@ -278,6 +283,18 @@ export function createContainer(
       provider.defaultModel = model ?? undefined;
   };
 
+  const setProviderEffort = (
+    providerId: ConfiguredProviderId,
+    effort: ReasoningEffort | null,
+  ): void => {
+    const providerConfig: { effort?: ReasoningEffort | undefined } = config.providers[providerId];
+    if (effort === null) delete providerConfig.effort;
+    else providerConfig.effort = effort;
+    const provider = agents.find(providerId);
+    if (provider instanceof ClaudeCodeProvider || provider instanceof CodexProvider)
+      provider.defaultEffort = effort ?? undefined;
+  };
+
   const modelOptions = async (providerId: ConfiguredProviderId): Promise<readonly ModelOption[]> =>
     providerId === 'claude-code'
       ? CLAUDE_MODEL_OPTIONS
@@ -288,6 +305,7 @@ export function createContainer(
     cooldowns,
     config,
     setProviderModel,
+    setProviderEffort,
     modelOptions,
     home,
     taskService,

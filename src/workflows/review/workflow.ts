@@ -1,3 +1,4 @@
+import type { ReasoningEffort } from '../../core/agent/request.js';
 import { z } from 'zod';
 
 import { ContextBuilder } from '../../context/builder.js';
@@ -34,6 +35,7 @@ export interface ReviewWorkflowOptions {
   readonly git: GitClient;
   readonly agent?: string;
   readonly model?: string;
+  readonly effort?: ReasoningEffort;
   readonly timeoutMs?: number;
   /** Diff characters given to the reviewer. Default 60 000. */
   readonly maxDiffChars?: number;
@@ -116,6 +118,7 @@ export function createReviewWorkflow(options: ReviewWorkflowOptions) {
     description: 'Independent reviewer, fresh session, read-only',
     ...(options.agent !== undefined && { agent: options.agent }),
     ...(options.model !== undefined && { model: options.model }),
+    ...(options.effort !== undefined && { effort: options.effort }),
     mode: 'read-only',
     output: ReviewSchema,
     ...(options.timeoutMs !== undefined && { timeoutMs: options.timeoutMs }),

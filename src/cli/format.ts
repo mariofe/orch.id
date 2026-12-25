@@ -209,10 +209,12 @@ export function formatTaskDetail(
   if (task.baseCommit !== null) lines.push(`Base       ${task.baseCommit.slice(0, 12)}`);
   lines.push(
     `Agents     ${Object.entries(task.options.agents)
-      .map(
-        ([role, id]) =>
-          `${role}=${id}${task.options.models[role] ? `(${task.options.models[role]})` : ''}`,
-      )
+      .map(([role, id]) => {
+        const detail = [task.options.models[role], task.options.efforts[role]]
+          .filter((value) => value !== undefined)
+          .join(', ');
+        return `${role}=${id}${detail ? `(${detail})` : ''}`;
+      })
       .join(', ')}`,
   );
   if (task.validation) {

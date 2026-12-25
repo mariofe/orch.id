@@ -15,6 +15,7 @@ describe('MockAgentProvider', () => {
       writeMode: true,
       streaming: true,
       tokenUsage: true,
+      reasoningEfforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
     });
     expect(
       new MockAgentProvider({ capabilities: { writeMode: false } }).capabilities.writeMode,

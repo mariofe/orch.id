@@ -1,4 +1,13 @@
-import type { AgentRequest } from '../../core/agent/request.js';
+import type { AgentRequest, ReasoningEffort } from '../../core/agent/request.js';
+
+/** The levels `claude --effort` takes (Claude Code 2.1.348 `--help`). */
+export const CLAUDE_REASONING_EFFORTS = [
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+] as const satisfies readonly ReasoningEffort[];
 
 /** Built-in tools available in read-only mode. Fixed on purpose: not configurable. */
 export const CLAUDE_READ_ONLY_TOOLS = ['Read', 'Grep', 'Glob'] as const;
@@ -6,6 +15,7 @@ export const CLAUDE_READ_ONLY_TOOLS = ['Read', 'Grep', 'Glob'] as const;
 export interface ClaudeArgsOptions {
   readonly outputJsonSchema?: Record<string, unknown>;
   readonly defaultModel?: string;
+  readonly defaultEffort?: ReasoningEffort;
   /** Extra permission rules for write mode only. */
   readonly allowedTools: readonly string[];
 }
@@ -45,6 +55,8 @@ export function buildClaudeArgs(request: AgentRequest, options: ClaudeArgsOption
 
   const model = request.model ?? options.defaultModel;
   if (model !== undefined) args.push('--model', model);
+  const effort = request.effort ?? options.defaultEffort;
+  if (effort !== undefined) args.push('--effort', effort);
   if (request.sessionId !== undefined) args.push('--resume', request.sessionId);
   if (options.outputJsonSchema) {
     args.push('--json-schema', JSON.stringify(options.outputJsonSchema));
@@ -64,6 +76,7 @@ export const CLAUDE_REQUIRED_FLAGS = [
   '--tools',
   '--allowedTools',
   '--model',
+  '--effort',
   '--resume',
   '--json-schema',
 ] as const;

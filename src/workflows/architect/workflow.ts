@@ -1,3 +1,4 @@
+import type { ReasoningEffort } from '../../core/agent/request.js';
 import { DEFAULT_ARCHITECT_REVISIONS } from '../../config/settings.js';
 import { ContextBuilder } from '../../context/builder.js';
 import type { AgentRole, ContextItem } from '../../context/types.js';
@@ -36,6 +37,7 @@ export interface ArchitectWorkflowOptions {
   /** Provider per role. Defaults: architect `claude-code`, critic `codex`. */
   readonly agents?: Partial<Record<'architect' | 'critic', string>>;
   readonly models?: Partial<Record<'architect' | 'critic', string>>;
+  readonly efforts?: Partial<Record<'architect' | 'critic', ReasoningEffort>>;
   readonly timeouts?: Partial<Record<'architect' | 'critic', number>>;
   /** Optional revisions after critique. Default 0, max 5. */
   readonly maxRevisions?: number;
@@ -69,7 +71,11 @@ export function createArchitectWorkflow(options: ArchitectWorkflowOptions = {}) 
   const memoryCache = new Map<string, Promise<ContextItem[]>>();
   const model = (role: 'architect' | 'critic') => {
     const value = options.models?.[role];
-    return value === undefined ? {} : { model: value };
+    const effort = options.efforts?.[role];
+    return {
+      ...(value !== undefined && { model: value }),
+      ...(effort !== undefined && { effort }),
+    };
   };
   const timeout = (role: 'architect' | 'critic') => {
     const value = options.timeouts?.[role];

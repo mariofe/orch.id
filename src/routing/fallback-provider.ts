@@ -95,6 +95,10 @@ export class FallbackAgentProvider implements AgentProvider {
       writeMode: all((c) => c.writeMode),
       streaming: providers.some((p) => p.capabilities.streaming),
       tokenUsage: all((c) => c.tokenUsage),
+      // An effort goes to whichever candidate runs, so only levels all of them take.
+      reasoningEfforts: (providers[0]?.capabilities.reasoningEfforts ?? []).filter((effort) =>
+        all((c) => c.reasoningEfforts?.includes(effort) === true),
+      ),
       ...(windows.length > 0 && { contextWindowTokens: Math.min(...windows) }),
     };
   }
@@ -205,6 +209,7 @@ export class FallbackAgentProvider implements AgentProvider {
         signal: context.signal,
         ...(request.timeoutMs !== undefined && { timeoutMs: request.timeoutMs }),
         ...(candidate.model !== null && { model: candidate.model }),
+        ...(request.effort !== undefined && { effort: request.effort }),
         ...(sessionId !== undefined && { sessionId }),
         ...(request.outputSchema !== undefined && { outputSchema: request.outputSchema }),
       },

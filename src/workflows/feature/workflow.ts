@@ -1,3 +1,4 @@
+import type { ReasoningEffort } from '../../core/agent/request.js';
 import type { ValidationPlan } from '../../validation/authorization.js';
 import { ValidationRunReportSchema, type ValidationRunner } from '../../validation/runner.js';
 import type { ChangeSet, WorkingSnapshot } from '../../workspace/changes.js';
@@ -82,6 +83,7 @@ export interface FeatureWorkflowOptions {
   readonly validation: { readonly runner: ValidationRunner; readonly plan: ValidationPlan };
   readonly agents?: Partial<Record<FeatureRole, string>>;
   readonly models?: Partial<Record<FeatureRole, string>>;
+  readonly efforts?: Partial<Record<FeatureRole, ReasoningEffort>>;
   /** Correction rounds after the first implementation: 0 or 1. Default 1. */
   readonly maxCorrections?: number;
   /**
@@ -266,7 +268,11 @@ function buildDevelopmentWorkflow<TOutput>(
   const timeouts = { ...DEFAULT_TIMEOUTS, ...options.timeouts };
   const model = (role: FeatureRole) => {
     const value = options.models?.[role];
-    return value === undefined ? {} : { model: value };
+    const effort = options.efforts?.[role];
+    return {
+      ...(value !== undefined && { model: value }),
+      ...(effort !== undefined && { effort }),
+    };
   };
   const continueSession =
     (options.continueImplementationSession ?? true) && agents.corrector === agents.implementer;

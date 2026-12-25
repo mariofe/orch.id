@@ -47,6 +47,7 @@ export function QuickEditPage({
   const providers = overview?.providers ?? [];
   const [providerId, setProviderId] = useState('');
   const [model, setModel] = useState('');
+  const [effort, setEffort] = useState('');
   const [conversationId, setConversationId] = useState<string>();
   const [prompt, setPrompt] = useState('');
   const [error, setError] = useState<string>();
@@ -89,6 +90,7 @@ export function QuickEditPage({
         projectId: project.id,
         providerId: agent.id,
         model: model === '' ? null : model,
+        effort: effort === '' ? null : effort,
         prompt: text,
         ...(conversationId && { conversationId }),
       });
@@ -119,6 +121,16 @@ export function QuickEditPage({
     );
 
   const configured = settings?.model ?? null;
+  const guide = overview?.effortGuide;
+  const modelOption = settings?.options.find((o) => o.value === (model || configured));
+  const accepted = modelOption?.efforts ?? agent?.efforts ?? [];
+  const effortLevels = guide?.levels.filter((l) => accepted.includes(l.value)) ?? [];
+  const configuredEffort = settings?.effort ?? modelOption?.defaultEffort ?? null;
+  const chosenLevel = guide?.levels.find((l) => l.value === effort);
+  const suggested = guide?.levels.find((l) => l.value === guide.quickEdit);
+  const effortTitle = chosenLevel
+    ? chosenLevel.hint
+    : `Suggested for quick edits: ${suggested?.label ?? 'Low'}. ${suggested?.hint ?? ''} Raise it for a tricky change.`;
   return (
     <section className="card quick-edit">
       <header className="quick-edit-bar">
@@ -145,6 +157,7 @@ export function QuickEditPage({
             onChange={(event) => {
               setProviderId(event.target.value);
               setModel('');
+              setEffort('');
               reset();
             }}
           >
@@ -176,6 +189,27 @@ export function QuickEditPage({
               ))}
           </select>
         </label>
+        {guide && (
+          <label title={effortTitle}>
+            <span>Reasoning</span>
+            <select
+              value={effortLevels.some((l) => l.value === effort) ? effort : ''}
+              disabled={effortLevels.length === 0}
+              onChange={(event) => {
+                // Per request: a follow-up may think harder without a new conversation.
+                setEffort(event.target.value);
+              }}
+            >
+              <option value="">Default ({configuredEffort ?? 'CLI default'})</option>
+              {effortLevels.map((level) => (
+                <option key={level.value} value={level.value}>
+                  {level.label}
+                  {level.value === guide.quickEdit ? ' (recommended)' : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         {project && <CheckoutBranch projectId={project.id} revision={revision} label="On" />}
         <button
           type="button"

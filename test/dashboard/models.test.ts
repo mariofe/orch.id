@@ -39,6 +39,7 @@ describe('dashboard model settings', () => {
     expect(saved.phaseDefaults.feature).toEqual({
       agents: { implementer: 'claude-code' },
       models: { planner: 'haiku', implementer: 'sonnet' },
+      efforts: {},
     });
     expect(await readJson(file)).toEqual({
       workflows: {

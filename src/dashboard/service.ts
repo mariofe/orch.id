@@ -11,6 +11,7 @@ import type { MemoryPreview } from '../memory/store.js';
 
 import { GLOBAL_CONFIG_FILE, loadConfigWithSources, type HarnessConfig } from '../config/config.js';
 import {
+  DEFAULT_AGENTS,
   ModelNameSchema,
   ROLES_OF,
   WORKFLOW_KINDS,
@@ -20,7 +21,15 @@ import {
 } from '../config/settings.js';
 import type { ConfiguredProviderId, Container } from '../container.js';
 import { ContextSanitizer } from '../context/sanitize.js';
+import type { AgentCapabilities } from '../core/agent/provider.js';
 import type { TokenUsage } from '../core/agent/response.js';
+import { REASONING_EFFORTS, type ReasoningEffort } from '../core/agent/request.js';
+import {
+  EFFORT_GUIDE,
+  RECOMMENDATION_REASONS,
+  RECOMMENDED_EFFORTS,
+  RECOMMENDED_QUICK_EDIT_EFFORT,
+} from '../config/efforts.js';
 import { HarnessError } from '../core/errors.js';
 import { buildReport } from '../evaluation/report.js';
 import { loadResults, RESULTS_FILE } from '../evaluation/results.js';
@@ -31,8 +40,10 @@ import { readCheckout, readHandoff } from './handoff.js';
 import { listDashboardSkills } from './skills.js';
 import {
   ModelConfigError,
+  parseEffort,
   parseModelName,
   revealCommand,
+  writeProviderEffort,
   writeProviderModel,
   writeRoleDefaults,
 } from './model-config.js';
@@ -66,6 +77,7 @@ import {
 import type {
   AgentMetrics,
   Decision,
+  EffortGuide,
   DecisionRequest,
   LogLine,
   MemoryRequest,
@@ -372,11 +384,67 @@ export class DashboardService {
     return this.modelSettings();
   }
 
+  /**
+   * Sets a provider's default reasoning effort in the config file and uses it
+   * here at once, like `setProviderModel`. Null (or empty) removes it.
+   */
+  async setProviderEffort(providerId: string, input: unknown): Promise<ModelSettings> {
+    const ids = Object.keys(this.container.config.providers);
+    if (!ids.includes(providerId) || !this.container.agents.has(providerId)) {
+      throw new DashboardError(404, `Unknown provider "${providerId}"`);
+    }
+    const id = providerId as ConfiguredProviderId;
+    try {
+      const effort = this.#checkEffort(this.container.agents.get(id), parseEffort(input));
+      await writeProviderEffort(this.#configFile(), id, effort);
+      const effective = (
+        await loadConfigWithSources({
+          home: this.container.home,
+          ...(this.#configPath !== undefined && { configPath: this.#configPath }),
+        })
+      ).config.providers[id].effort;
+      this.container.setProviderEffort(id, effective ?? null);
+    } catch (error) {
+      if (error instanceof ModelConfigError) throw new DashboardError(error.status, error.message);
+      throw error;
+    }
+    return this.modelSettings();
+  }
+
+  /** Refuses an effort the provider can't take (fail closed, as `executeAgent` would). */
+  #checkEffort(
+    provider:
+      { readonly displayName: string; readonly capabilities: AgentCapabilities } | undefined,
+    effort: ReasoningEffort | null,
+  ): ReasoningEffort | null {
+    if (effort === null || !provider) return effort;
+    const allowed = provider.capabilities.reasoningEfforts ?? [];
+    if (!allowed.includes(effort)) {
+      throw new ModelConfigError(
+        400,
+        allowed.length === 0
+          ? `${provider.displayName} has no reasoning effort setting`
+          : `${provider.displayName} accepts these reasoning efforts: ${allowed.join(', ')}`,
+      );
+    }
+    return effort;
+  }
+
+  #effortGuide(): EffortGuide {
+    return {
+      levels: REASONING_EFFORTS.map((value) => ({ value, ...EFFORT_GUIDE[value] })),
+      recommended: { ...RECOMMENDED_EFFORTS },
+      reasons: { ...RECOMMENDATION_REASONS },
+      quickEdit: RECOMMENDED_QUICK_EDIT_EFFORT,
+    };
+  }
+
   async setPhaseDefault(
     scope: 'defaults' | WorkflowKind,
     role: WorkflowRole,
     agent: string | null,
     input: unknown,
+    effortInput: unknown = null,
   ): Promise<ModelSettings> {
     if (scope !== 'defaults' && !ROLES_OF[scope].includes(role))
       throw new DashboardError(400, `${role} is not a phase of ${scope}`);
@@ -391,7 +459,17 @@ export class DashboardService {
           400,
           `${agent ?? 'The agent'} accepts only: ${allowed.join(', ')}`,
         );
-      await writeRoleDefaults(this.#configFile(), scope, role, agent, model);
+      const inheritedAgent =
+        provider ??
+        this.container.agents.find(
+          (scope === 'defaults'
+            ? undefined
+            : this.container.config.workflows[scope]?.agents?.[role]) ??
+            this.container.config.workflows.defaults?.agents?.[role] ??
+            DEFAULT_AGENTS[role],
+        );
+      const effort = this.#checkEffort(inheritedAgent, parseEffort(effortInput));
+      await writeRoleDefaults(this.#configFile(), scope, role, agent, model, effort);
       const current = (
         await loadConfigWithSources({
           home: this.container.home,
@@ -399,7 +477,7 @@ export class DashboardService {
         })
       ).config.workflows[scope];
       let settings = { ...this.container.config.workflows[scope] };
-      for (const field of ['agents', 'models'] as const) {
+      for (const field of ['agents', 'models', 'efforts'] as const) {
         const { [field]: previous, ...otherSettings } = settings;
         const { [role]: _removed, ...inherited } = previous ?? {};
         const resolved = current?.[field]?.[role];
@@ -465,15 +543,29 @@ export class DashboardService {
                 ModelNameSchema.safeParse(o.value).success &&
                 (!allowed || allowed.includes(o.value)),
             )
-            .map((o) => ({
-              value: o.value,
-              label: this.safeText(o.label),
-              description: this.safeText(o.description),
-            }));
+            .map((o) => {
+              const known = this.container.agents.get(id).capabilities.reasoningEfforts ?? [];
+              const levels = o.efforts?.filter((e): e is ReasoningEffort =>
+                (known as readonly string[]).includes(e),
+              );
+              return {
+                value: o.value,
+                label: this.safeText(o.label),
+                description: this.safeText(o.description),
+                ...(levels && levels.length > 0 && { efforts: levels }),
+                ...(o.defaultEffort !== undefined &&
+                  (REASONING_EFFORTS as readonly string[]).includes(o.defaultEffort) && {
+                    defaultEffort: o.defaultEffort,
+                  }),
+              };
+            });
+          const efforts = this.container.agents.get(id).capabilities.reasoningEfforts ?? [];
           return {
             id,
             name: this.container.agents.get(id).displayName,
             model: current.providers[id].model ?? null,
+            effort: current.providers[id].effort ?? null,
+            efforts,
             options,
           };
         }),
@@ -493,11 +585,15 @@ export class DashboardService {
           {
             agents: c.workflows[scope]?.agents ?? {},
             models: c.workflows[scope]?.models ?? {},
+            efforts: c.workflows[scope]?.efforts ?? {},
           },
         ]),
       );
     const models = (c: HarnessConfig) =>
-      JSON.stringify([ids.map((id) => c.providers[id].model ?? null), phaseDefaults(c)]);
+      JSON.stringify([
+        ids.map((id) => [c.providers[id].model ?? null, c.providers[id].effort ?? null]),
+        phaseDefaults(c),
+      ]);
     const shown = this.#displayPath(file);
     const warnings: string[] = [];
     if (!exists && this.#configPath === undefined) {
@@ -517,6 +613,7 @@ export class DashboardService {
       providers,
       roleModels: roleModels(current),
       phaseDefaults: phaseDefaults(current),
+      effortGuide: this.#effortGuide(),
       warnings,
     };
   }
@@ -536,6 +633,7 @@ export class DashboardService {
         id: agent.id,
         name: agent.displayName,
         models: agent.capabilities.models,
+        efforts: agent.capabilities.reasoningEfforts ?? [],
       }));
   }
 
@@ -558,6 +656,7 @@ export class DashboardService {
         roles: ROLES_OF,
         tasks: [],
         providers: this.#providers(),
+        effortGuide: this.#effortGuide(),
         metrics: metrics([], this.#agentMetrics([], true)),
       };
     const [summaries, records, runs] = await Promise.all([
@@ -590,6 +689,7 @@ export class DashboardService {
       roles: ROLES_OF,
       tasks: rows,
       providers: this.#providers(),
+      effortGuide: this.#effortGuide(),
       metrics: metrics(projectRuns, this.#agentMetrics(projectRuns, true)),
     };
   }
@@ -695,7 +795,10 @@ export class DashboardService {
           const models = Object.fromEntries(
             Object.entries(input.settings.models ?? {}).filter(([role]) => applies(role)),
           );
-          return { [kind]: WorkflowSettingsSchema.parse({ agents, models }) };
+          const efforts = Object.fromEntries(
+            Object.entries(input.settings.efforts ?? {}).filter(([role]) => applies(role)),
+          );
+          return { [kind]: WorkflowSettingsSchema.parse({ agents, models, efforts }) };
         },
         signal: job.controller.signal,
       });
@@ -787,7 +890,11 @@ export class DashboardService {
       // A retry works where the original did.
       ...(task.workspace !== null && { projectCheckout }),
       ...(workspace?.existingBranch && { stayOnBranch: true }),
-      settings: { agents: task.options.agents, models: task.options.models },
+      settings: {
+        agents: task.options.agents,
+        models: task.options.models,
+        efforts: task.options.efforts,
+      },
     });
   }
 
@@ -1300,6 +1407,13 @@ export class DashboardService {
     const allowed = provider.capabilities.models;
     if (model !== null && allowed && !allowed.includes(model))
       throw new DashboardError(400, `${provider.displayName} doesn't offer ${model}`);
+    let effort: ReasoningEffort | null;
+    try {
+      effort = this.#checkEffort(provider, input.effort ?? null);
+    } catch (error) {
+      if (error instanceof ModelConfigError) throw new DashboardError(error.status, error.message);
+      throw error;
+    }
     let edit = input.conversationId ? this.#edits.get(input.conversationId) : undefined;
     if (input.conversationId && !edit)
       throw new DashboardError(404, 'This conversation has ended; start a new one');
@@ -1364,6 +1478,7 @@ export class DashboardService {
           repository: project.root,
           providerId: provider.id,
           model: conversation.model ?? undefined,
+          ...(effort !== null && { effort }),
           prompt: input.prompt,
           sessionId: conversation.sessionId,
           signal,

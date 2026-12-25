@@ -132,12 +132,15 @@ describe('harness quick', () => {
       'codex',
       '--model',
       'gpt-x',
+      '--effort',
+      'high',
       '--timeout',
       '90s',
     ]);
     expect(second.code).toBe(0);
     expect(viaFlag.roles()).toEqual(['implementer:codex']);
     expect(viaFlag.calls[0]?.request.model).toBe('gpt-x');
+    expect(viaFlag.calls[0]?.request.effort).toBe('high');
     expect(second.err).toMatch(/implementer codex \(gpt-x\), 1m30s {2}\[execution\]/);
   });
 
@@ -158,6 +161,8 @@ describe('harness quick', () => {
     expect(duration.err).toMatch(/--timeout: Invalid duration "soon"/);
     const model = await run(['quick', 'x', '--model', '--yolo']);
     expect(model.code).not.toBe(0);
+    const effort = await run(['quick', 'x', '--effort', 'ultra']);
+    expect(effort.err).toMatch(/Invalid option efforts\.implementer/);
     expect(a.calls).toHaveLength(0);
   });
 });

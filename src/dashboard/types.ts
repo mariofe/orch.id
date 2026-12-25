@@ -1,5 +1,14 @@
 import type { WorkflowKind, WorkflowRole, WorkflowSettings } from '../config/settings.js';
 import type { ProviderHealth } from '../core/agent/provider.js';
+import type { ReasoningEffort } from '../core/agent/request.js';
+
+/** What each effort is for, and the suggestion per phase (`config/efforts.ts`). */
+export interface EffortGuide {
+  levels: { value: ReasoningEffort; label: string; hint: string }[];
+  recommended: Record<WorkflowRole, ReasoningEffort>;
+  reasons: Record<WorkflowRole, string>;
+  quickEdit: ReasoningEffort;
+}
 import type { BenchmarkReport } from '../evaluation/report.js';
 import type { MemoryOperationInput, MemoryUpdate } from '../memory/updates.js';
 import type { LoadedMemory, MemoryPreview } from '../memory/store.js';
@@ -39,6 +48,7 @@ export interface TaskRequest {
   settings: {
     agents?: Partial<Record<string, string>> | undefined;
     models?: Partial<Record<string, string>> | undefined;
+    efforts?: Partial<Record<string, ReasoningEffort>> | undefined;
   };
 }
 
@@ -132,8 +142,11 @@ export interface Overview {
     id: string;
     name: string;
     models?: readonly string[] | undefined;
+    /** Reasoning efforts it accepts (none: it can't be set). */
+    efforts: readonly ReasoningEffort[];
     health?: ProviderHealth;
   }[];
+  effortGuide: EffortGuide;
 }
 
 /** The models agents run with, read from the user's config file on each request. */
@@ -153,12 +166,24 @@ export interface ModelSettings {
     id: string;
     name: string;
     model: string | null;
-    options: { value: string; label: string; description: string }[];
+    /** Default reasoning effort (null = the CLI's or model's default). */
+    effort: ReasoningEffort | null;
+    /** Reasoning efforts it accepts. */
+    efforts: readonly ReasoningEffort[];
+    options: {
+      value: string;
+      label: string;
+      description: string;
+      /** Efforts this model accepts, when the CLI lists them. */
+      efforts?: ReasoningEffort[];
+      defaultEffort?: string;
+    }[];
   }[];
+  effortGuide: EffortGuide;
   /** Models set for a role (`workflows.defaults` or one workflow). */
   roleModels: { scope: string; role: string; model: string }[];
   phaseDefaults: Partial<
-    Record<'defaults' | WorkflowKind, Pick<WorkflowSettings, 'agents' | 'models'>>
+    Record<'defaults' | WorkflowKind, Pick<WorkflowSettings, 'agents' | 'models' | 'efforts'>>
   >;
   /** Problems worth a warning: no file, or a provider without a model. */
   warnings: string[];
@@ -248,6 +273,8 @@ export interface QuickEditStart {
   providerId: string;
   /** Null or absent: the provider's default model. */
   model?: string | null | undefined;
+  /** Null or absent: the provider's default reasoning effort. */
+  effort?: ReasoningEffort | null | undefined;
   prompt: string;
   /** Continue this quick-edit conversation (same project and agent). */
   conversationId?: string | undefined;

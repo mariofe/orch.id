@@ -224,14 +224,26 @@ describe('FallbackAgentProvider', () => {
     });
     const b = new MockAgentProvider({
       id: 'beta',
-      capabilities: { writeMode: false, contextWindowTokens: 100_000 },
+      capabilities: {
+        writeMode: false,
+        contextWindowTokens: 100_000,
+        reasoningEfforts: ['low', 'high', 'max'],
+      },
     });
     const { provider } = setup(a, b);
     expect(provider.capabilities).toMatchObject({
       writeMode: false,
       modelSelection: false,
       contextWindowTokens: 100_000,
+      reasoningEfforts: ['low', 'high', 'max'],
     });
+    await expect(
+      executeAgent(provider, { prompt: 'p', workingDirectory: cwd, effort: 'minimal' }),
+    ).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(
+      (await executeAgent(provider, { prompt: 'p', workingDirectory: cwd, effort: 'high' })).status,
+    ).toBe('succeeded');
+    expect(a.calls[0]?.request.effort).toBe('high');
     await expect(
       executeAgent(provider, { prompt: 'p', workingDirectory: cwd, mode: 'write' }),
     ).rejects.toMatchObject({

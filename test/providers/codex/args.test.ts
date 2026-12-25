@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import type { AgentRequest } from '../../../src/core/agent/request.js';
-import { buildCodexArgs } from '../../../src/providers/codex/args.js';
+import {
+  assertOnlyEffortOverride,
+  buildCodexArgs,
+  codexEffortOverride,
+} from '../../../src/providers/codex/args.js';
 import { FORBIDDEN_FLAGS } from '../../../src/providers/shared/safety.js';
 
 const request = (overrides: Partial<AgentRequest> = {}): AgentRequest => ({
@@ -70,5 +74,40 @@ describe('buildCodexArgs', () => {
     expect(args).not.toContain('-c');
     expect(args).not.toContain('--config');
     expect(args.join(' ')).not.toContain('secret prompt text');
+  });
+
+  it('sets the reasoning effort with its one config override, also when resuming', () => {
+    const fresh = buildCodexArgs(request({ effort: 'high' }), { skipGitRepoCheck: false });
+    expect(fresh.slice(fresh.indexOf('-c'), fresh.indexOf('-c') + 2)).toEqual([
+      '-c',
+      'model_reasoning_effort="high"',
+    ]);
+    const resumed = buildCodexArgs(request({ sessionId: 't', effort: 'low' }), {
+      skipGitRepoCheck: false,
+      defaultEffort: 'max',
+    });
+    expect(resumed.indexOf('-c')).toBeGreaterThan(resumed.indexOf('resume'));
+    expect(resumed).toContain('model_reasoning_effort="low"');
+    expect(
+      buildCodexArgs(request(), { skipGitRepoCheck: false, defaultEffort: 'medium' }),
+    ).toContain('model_reasoning_effort="medium"');
+    expect(() => {
+      assertOnlyEffortOverride(fresh);
+    }).not.toThrow();
+  });
+
+  it('refuses any other config override', () => {
+    for (const args of [
+      ['exec', '-c', 'sandbox_mode="danger-full-access"', '-'],
+      ['exec', '--config', 'approval_policy="never"', '-'],
+      ['exec', '--config=model_reasoning_effort="high"x', '-'],
+      ['exec', '-c', 'model_reasoning_effort="ultra"', '-'],
+      ['exec', '-c'],
+    ]) {
+      expect(() => {
+        assertOnlyEffortOverride(args);
+      }).toThrow(/config override other than the reasoning effort/);
+    }
+    expect(() => codexEffortOverride('ultra' as 'max')).toThrow(/Unknown reasoning effort/);
   });
 });

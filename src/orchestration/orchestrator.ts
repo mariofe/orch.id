@@ -639,6 +639,9 @@ export class WorkflowEngine {
       }
       if (step.structured && !caps.structuredOutput) throw missing('structured output');
       if (step.model !== undefined && !caps.modelSelection) throw missing('model selection');
+      if (step.effort !== undefined && !caps.reasoningEfforts?.includes(step.effort)) {
+        throw missing(`reasoning effort "${step.effort}"`);
+      }
       if (step.sessionFrom !== undefined) {
         if (!caps.sessionResume) throw missing('session resume');
         const source = providers.get(step.sessionFrom);
@@ -1078,6 +1081,7 @@ class WorkflowRun<TInput, TOutput> {
           // The step timeout governs; without this the provider default would cut it short.
           ...(step.timeoutMs !== undefined && { timeoutMs: step.timeoutMs }),
           ...(step.model !== undefined && { model: step.model }),
+          ...(step.effort !== undefined && { effort: step.effort }),
           ...(session?.providerId === provider.id && { sessionId: session.sessionId }),
           ...(step.structured && { outputSchema: step.outputSchema }),
         },
@@ -1529,6 +1533,8 @@ export function workflowFingerprint(
         mode: s.mode,
         agent: providers.get(s.id)?.id ?? null,
         model: s.model ?? null,
+        // Only when set, so runs stored before efforts existed keep their fingerprint.
+        ...(s.effort !== undefined && { effort: s.effort }),
         structured: s.structured,
         sessionFrom: s.sessionFrom ?? null,
       }),

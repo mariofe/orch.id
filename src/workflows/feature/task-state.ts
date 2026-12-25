@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { ReasoningEffortSchema } from '../../core/agent/request.js';
 import { StoredRoutingSchema } from '../../routing/router.js';
 
 import { isTerminal, type WorkflowRunStatus } from '../../orchestration/state-machine.js';
@@ -97,6 +98,8 @@ export const FeatureTaskStateSchema = z.strictObject({
     base: z.string(),
     agents: z.record(z.string(), z.string()),
     models: z.record(z.string(), z.string()),
+    /** Reasoning effort per role (records before this field: none). */
+    efforts: z.record(z.string(), ReasoningEffortSchema).default({}),
     maxCorrections: z.number().int().nonnegative(),
     maxRevisions: z.number().int().nonnegative().default(0),
     /** Per-role step timeouts (ms), plus `validation`. */

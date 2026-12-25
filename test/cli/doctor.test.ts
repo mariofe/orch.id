@@ -7,8 +7,8 @@ import type { ProcessRequest } from '../../src/infrastructure/process/process-ru
 import { FakeProcessRunner, type FakeProcess } from '../helpers/fake-process-runner.js';
 
 const CLAUDE_HELP =
-  '--print --output-format --verbose --permission-prompts --permission-mode --strict-mcp-config --no-chrome --tools --allowedTools --model --resume --json-schema';
-const CODEX_HELP = '--sandbox --cd --json --model --output-schema --skip-git-repo-check';
+  '--print --output-format --verbose --permission-prompts --permission-mode --strict-mcp-config --no-chrome --tools --allowedTools --model --effort --resume --json-schema';
+const CODEX_HELP = '--sandbox --cd --json --model --config --output-schema --skip-git-repo-check';
 
 function cliResponder(codexLoggedIn: boolean) {
   return (req: ProcessRequest): FakeProcess => {

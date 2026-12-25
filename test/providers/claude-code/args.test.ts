@@ -63,6 +63,19 @@ describe('buildClaudeArgs', () => {
     expect(args).not.toContain('--json-schema');
   });
 
+  it("passes the reasoning effort, the request's over the default", () => {
+    expect(
+      valueOf(
+        buildClaudeArgs(request({ effort: 'xhigh' }), { allowedTools: [], defaultEffort: 'low' }),
+        '--effort',
+      ),
+    ).toBe('xhigh');
+    expect(
+      valueOf(buildClaudeArgs(request(), { allowedTools: [], defaultEffort: 'low' }), '--effort'),
+    ).toBe('low');
+    expect(buildClaudeArgs(request(), { allowedTools: [] })).not.toContain('--effort');
+  });
+
   it.each(['read-only', 'write'] as const)('never emits bypass flags (%s)', (mode) => {
     const args = buildClaudeArgs(request({ mode, sessionId: 's', model: 'm' }), {
       allowedTools: ['Edit'],

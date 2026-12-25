@@ -44,8 +44,10 @@ data directory until it is migrated.
   `opus` or a full id; Codex: the names `codex` lists for your account).
 - The file lives in your home folder, never in a repository: the harness doesn't
   read its own configuration from the code it works on.
-- Codex's reasoning effort is set in Codex itself: `model_reasoning_effort =
-"medium"` in `~/.codex/config.toml` uses fewer tokens than `"high"`.
+- Set a reasoning effort per provider too (`"effort": "medium"`), or per phase
+  (below). See [Reasoning effort](#reasoning-effort). Without one, Claude Code and
+  Codex use their own default (for Codex, `model_reasoning_effort` in
+  `~/.codex/config.toml`).
 
 Check it, without spending tokens:
 
@@ -56,14 +58,41 @@ Check it, without spending tokens:
   `providers.<id>.model` into the config file (keeping everything else in it) and uses
   it for new tasks right away, no restart. The folder button next to the models shows
   the file in Finder (Explorer, or your file manager on Linux).
-- **Phase defaults** in the dashboard top bar sets an agent and model for a
-  phase, across all workflows or for one workflow. Changes apply to new tasks
+- **Phase defaults** in the dashboard top bar sets an agent, model and reasoning
+  effort for a phase, across all workflows or for one workflow. Changes apply to new tasks
   immediately. Project settings and per-task selections can override them.
 
 To spend more only where it matters, set models per role (`workflows.<kind>.models`,
 e.g. `"feature": { "models": { "reviewer": "opus" } }`), per project
 (`.harness/config.json`), or per run (`--model reviewer=opus`). See
 [Configuration](#configuration).
+
+### Reasoning effort
+
+How long the model thinks before it answers. Higher is better on hard problems but
+slower and uses more tokens on every call, so start low and raise it where a result
+falls short.
+
+| Level     | Good for                                                                   |
+| --------- | -------------------------------------------------------------------------- |
+| `minimal` | Mechanical edits: renames, typos, formatting (Codex only, not every model) |
+| `low`     | Small, clear changes: a one-line fix, a quick edit                         |
+| `medium`  | Everyday implementation and bug fixes with a clear plan. A good default    |
+| `high`    | Planning, code review, tricky bugs                                         |
+| `xhigh`   | Architecture, hard debugging, large refactors. Noticeably more tokens      |
+| `max`     | Only the hardest problems, after `high` fell short                         |
+
+Suggested per phase: planner, reviewer, architect and critic `high`; implementer and
+corrector `medium`; quick edits `low`. The dashboard marks the suggestion in every
+effort dropdown and explains each level.
+
+Set it per provider (`providers.<id>.effort`, or **Default models** in the dashboard),
+per phase (`workflows.<kind>.efforts`, e.g. `"feature": { "efforts": { "reviewer":
+"high" } }`, or **Phase defaults**), per task (the task dialog's advanced settings),
+per quick edit request, or per run (`--effort high`, `--effort reviewer=xhigh`).
+Claude Code gets `--effort`; Codex gets `-c model_reasoning_effort="…"`, the one
+config override the harness ever passes. Codex's `ultra` and `persistent` levels are
+not offered: they make Codex start its own sub-agents or keep working on its own.
 
 ## Getting started
 
@@ -154,7 +183,8 @@ quick edit is working in that checkout. Branches a task worktree has checked out
 are listed but can't be picked. Git hooks don't run on the switch.
 
 **Quick edit** is a terminal-style prompt for small changes without starting a
-task. Pick the project, the agent and optionally a model, type what you want and
+task. Pick the project, the agent and optionally a model and reasoning effort
+(`Low` is suggested; raise it for a tricky change), type what you want and
 press Enter. The agent edits the files in your project folder on the branch you
 have checked out: no task branch, no validation, no review, no commit, so the
 changes show up in your IDE as uncommitted edits. Follow-up requests continue the

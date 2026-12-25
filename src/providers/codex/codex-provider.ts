@@ -10,7 +10,7 @@ import type {
   ProviderHealth,
   ProviderUsageWindow,
 } from '../../core/agent/provider.js';
-import type { AgentRequest } from '../../core/agent/request.js';
+import type { AgentRequest, ReasoningEffort } from '../../core/agent/request.js';
 import type { AgentResponse } from '../../core/agent/response.js';
 import { redactSecrets } from '../../core/redact.js';
 import { ProcessSpawnError } from '../../infrastructure/process/execa-process-runner.js';
@@ -26,7 +26,13 @@ import {
 } from '../shared/responses.js';
 import { assertNoBypassFlags } from '../shared/safety.js';
 import { readCodexUsageLimits } from './account-usage.js';
-import { buildCodexArgs, CODEX_EXEC_REQUIRED_FLAGS, CODEX_RESUME_REQUIRED_FLAGS } from './args.js';
+import {
+  assertOnlyEffortOverride,
+  buildCodexArgs,
+  CODEX_EXEC_REQUIRED_FLAGS,
+  CODEX_REASONING_EFFORTS,
+  CODEX_RESUME_REQUIRED_FLAGS,
+} from './args.js';
 import { CodexEventParser } from './events.js';
 
 export interface CodexProviderOptions {
@@ -35,6 +41,7 @@ export interface CodexProviderOptions {
   readonly executable?: string;
   readonly defaultTimeoutMs?: number;
   readonly defaultModel?: string;
+  readonly defaultEffort?: ReasoningEffort;
   /** Pass `--skip-git-repo-check`. Off by default. */
   readonly skipGitRepoCheck?: boolean;
 }
@@ -55,16 +62,20 @@ export class CodexProvider implements AgentProvider {
     writeMode: true,
     streaming: true,
     tokenUsage: true,
+    reasoningEfforts: CODEX_REASONING_EFFORTS,
   };
   readonly defaultTimeoutMs: number | undefined;
   /** The model for requests without one; changeable at runtime (e.g. from the dashboard). */
   defaultModel: string | undefined;
+  /** The effort for requests without one; changeable at runtime too. */
+  defaultEffort: ReasoningEffort | undefined;
   readonly #executable: string;
 
   constructor(private readonly options: CodexProviderOptions) {
     this.#executable = options.executable ?? 'codex';
     this.defaultTimeoutMs = options.defaultTimeoutMs;
     this.defaultModel = options.defaultModel;
+    this.defaultEffort = options.defaultEffort;
   }
 
   async run(request: AgentRequest, context: AgentRunContext): Promise<AgentResponse> {
@@ -94,9 +105,11 @@ export class CodexProvider implements AgentProvider {
     const args = buildCodexArgs(request, {
       skipGitRepoCheck: this.options.skipGitRepoCheck ?? false,
       ...(this.defaultModel !== undefined && { defaultModel: this.defaultModel }),
+      ...(this.defaultEffort !== undefined && { defaultEffort: this.defaultEffort }),
       ...(outputSchemaPath !== undefined && { outputSchemaPath }),
     });
     assertNoBypassFlags(args);
+    assertOnlyEffortOverride(args);
 
     const parser = new CodexEventParser((event) => {
       context.emit(event);

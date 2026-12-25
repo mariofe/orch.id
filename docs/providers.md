@@ -36,6 +36,7 @@ It exits with a non-zero code if any provider is unavailable.
       "executable": "claude",
       "timeoutMs": 600000,
       "model": "sonnet",
+      "effort": "medium",
       "allowedTools": ["Bash(npm test)", "Bash(git diff *)"]
     },
     "codex": {
@@ -51,6 +52,11 @@ It exits with a non-zero code if any provider is unavailable.
   timeout or cancellation the CLI gets SIGTERM, then SIGKILL 5 s later.
 - `model` is the default when a request names none. Without it, the CLI's own default
   applies.
+- `effort` is the default reasoning effort when a request names none: `low`, `medium`,
+  `high`, `xhigh` or `max` (Codex also `minimal`). Claude Code gets `--effort <level>`;
+  Codex gets `-c model_reasoning_effort="<level>"`. Without it, the CLI's own setting
+  applies. Which levels a Codex model takes is in Codex's model list; the dashboard
+  offers only those.
 - `claude-code.allowedTools` holds extra Claude Code permission rules. They apply **in
   write mode only**.
 - `codex.skipGitRepoCheck` passes `--skip-git-repo-check`. Leave it off unless you
@@ -62,8 +68,11 @@ The harness never passes approval- or sandbox-bypassing flags. `assertNoBypassFl
 refuses to start a CLI if one appears, and the unit tests check every generated
 command line. Bypassing flags include `--dangerously-skip-permissions`,
 `bypassPermissions`, `--dangerously-bypass-approvals-and-sandbox`,
-`danger-full-access`, `--full-auto` and `--approve-for-me`. Codex `-c` config
-overrides are never used either.
+`danger-full-access`, `--full-auto` and `--approve-for-me`. The only Codex `-c`
+config override is the reasoning effort (`model_reasoning_effort`, because `codex
+exec` has no flag for it), with a level from a fixed list. `assertOnlyEffortOverride`
+refuses to start Codex with any other override, so no sandbox, approval or other
+setting can be changed that way.
 
 | Mode        | Claude Code                                                                                                                                                                       | Codex                                                                                   |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |

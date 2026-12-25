@@ -255,6 +255,7 @@ export class TaskService {
       validationSelection: { only: s.validation.only, failFast: s.validation.failFast },
       agents: s.agents,
       models: s.models,
+      efforts: s.efforts,
       maxCorrections: s.maxCorrections,
       ...(options.taskId !== undefined && { taskId: options.taskId }),
       ...(options.routing && { routing: options.routing }),
@@ -732,6 +733,7 @@ export class TaskService {
       base,
       agents: { ...settings.agents },
       models: { ...settings.models },
+      efforts: { ...settings.efforts },
       maxCorrections: settings.maxCorrections,
       maxRevisions: settings.maxRevisions,
       timeouts: { ...settings.timeouts },
@@ -748,6 +750,7 @@ export class TaskService {
       git: this.deps.git,
       ...(o.agents['reviewer'] !== undefined && { agent: o.agents['reviewer'] }),
       ...(o.models['reviewer'] !== undefined && { model: o.models['reviewer'] }),
+      ...(o.efforts['reviewer'] !== undefined && { effort: o.efforts['reviewer'] }),
       ...(o.timeouts['reviewer'] !== undefined && { timeoutMs: o.timeouts['reviewer'] }),
       context: {
         builder: this.deps.createContextBuilder(),
@@ -774,6 +777,7 @@ export class TaskService {
     return createArchitectWorkflow({
       agents: pickRoles(o.agents),
       models: pickRoles(o.models),
+      efforts: pickRoles(o.efforts),
       timeouts: pickRoles(o.timeouts),
       maxRevisions: o.maxRevisions,
       context: {
@@ -831,6 +835,7 @@ function settingsOf(o: FeatureTaskOptions): ResolvedWorkflowSettings {
     kind: o.workflow,
     agents: o.agents,
     models: o.models,
+    efforts: o.efforts,
     timeouts: o.timeouts,
     maxCorrections: o.maxCorrections,
     maxRevisions: o.maxRevisions,

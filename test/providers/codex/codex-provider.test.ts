@@ -219,9 +219,9 @@ describe('CodexProvider.run', () => {
 
 describe('CodexProvider.checkHealth', () => {
   const EXEC_HELP =
-    '  -s, --sandbox <SANDBOX_MODE>\n  -C, --cd <DIR>\n      --json\n  -m, --model <MODEL>\n      --output-schema <FILE>\n      --skip-git-repo-check\n';
+    '  -s, --sandbox <SANDBOX_MODE>\n  -C, --cd <DIR>\n      --json\n  -m, --model <MODEL>\n  -c, --config <key=value>\n      --output-schema <FILE>\n      --skip-git-repo-check\n';
   const RESUME_HELP =
-    '      --json\n  -m, --model <MODEL>\n      --output-schema <FILE>\n      --skip-git-repo-check\n';
+    '      --json\n  -m, --model <MODEL>\n  -c, --config <key=value>\n      --output-schema <FILE>\n      --skip-git-repo-check\n';
 
   function healthRunner(
     login: { stdout?: string; stderr?: string; exitCode?: number },

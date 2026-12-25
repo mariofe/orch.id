@@ -1,5 +1,6 @@
 import { useState, type SubmitEvent, type RefObject } from 'react';
 
+import { commonEfforts, EffortChoice, EffortLegend } from './effort.js';
 import { ModelSummary } from './models.js';
 import { PromptSkills } from './skills.js';
 import type {
@@ -355,6 +356,7 @@ export function NewTask({
   const writes = kind !== 'architect' && kind !== 'review';
   const [agents, setAgents] = useState<Record<string, string>>({});
   const [models, setModels] = useState<Record<string, string>>({});
+  const [efforts, setEfforts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const roles =
@@ -376,7 +378,11 @@ export function NewTask({
       ...(base && { base }),
       ...(writes && checkout === 'worktree' && { projectCheckout: false }),
       ...(writes && checkout === 'current' && { stayOnBranch: true }),
-      settings: { agents: keep(agents), models: keep(models) },
+      settings: {
+        agents: keep(agents),
+        models: keep(models),
+        efforts: keep(efforts) as TaskRequest['settings']['efforts'],
+      },
     };
     setBusy(true);
     setError('');
@@ -476,7 +482,7 @@ export function NewTask({
         )}
         <details className="advanced">
           <summary>
-            <Icon name="settings" size={16} /> Agent, model, and base settings
+            <Icon name="settings" size={16} /> Agent, model, reasoning, and base settings
           </summary>
           <div className="advanced-body">
             <ModelSummary settings={modelSettings} />
@@ -520,8 +526,30 @@ export function NewTask({
                     maxLength={100}
                   />
                 </label>
+                <label className="capitalize">
+                  {role} reasoning
+                  <EffortChoice
+                    guide={overview.effortGuide}
+                    efforts={
+                      overview.providers.find((p) => p.id === agents[role])?.efforts ??
+                      commonEfforts(overview.providers.map((p) => p.efforts))
+                    }
+                    value={efforts[role] ?? ''}
+                    onChange={(value) => {
+                      setEfforts((current) => ({ ...current, [role]: value }));
+                    }}
+                    recommended={overview.effortGuide.recommended[role]}
+                    reason={overview.effortGuide.reasons[role]}
+                    defaultLabel="Use configured effort"
+                    label={`${role} reasoning effort`}
+                  />
+                </label>
               </div>
             ))}
+            <EffortLegend
+              guide={overview.effortGuide}
+              efforts={[...new Set(overview.providers.flatMap((p) => p.efforts))]}
+            />
           </div>
         </details>
         {error && <Notice>{error}</Notice>}

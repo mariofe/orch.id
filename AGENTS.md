@@ -139,8 +139,8 @@ Everything outside `src/providers/` uses only these types. No provider-specific 
 `workflows/` or `context/`.
 
 - **`AgentRequest`** (`request.ts`): `prompt`, absolute `workingDirectory`, optional
-  `model`, optional `sessionId`, `mode` (`read-only` default | `write`), optional
-  `outputSchema` (a Zod schema), `timeoutMs`, `signal`. Validated with the strict
+  `model`, optional `effort` (`REASONING_EFFORTS`), optional `sessionId`, `mode`
+  (`read-only` default | `write`), optional `outputSchema` (a Zod schema), `timeoutMs`, `signal`. Validated with the strict
   `AgentRequestSchema`. `AgentRequestInput<T>` is what callers pass; `AgentRequest` is
   the validated form providers receive.
 - **`AgentResponse<T>`** (`response.ts`): a discriminated union on `status`
@@ -161,8 +161,10 @@ Everything outside `src/providers/` uses only these types. No provider-specific 
   and `retryable`. `toInfo()` gives the serialisable `AgentErrorInfo` used in
   responses; `AgentExecutionError.from(x)` normalises anything thrown.
 - **`AgentCapabilities`** (`provider.ts`): model selection (optionally an allow-list),
-  session resume, structured output, write mode, streaming, token usage.
-  `executeAgent` **fails closed**: it rejects a request that needs a capability the
+  reasoning efforts (the levels `request.effort` may take), session resume, structured
+  output, write mode, streaming, token usage. A fallback chain advertises the
+  intersection of its members' efforts and forwards the effort. `executeAgent`
+  **fails closed**: it rejects a request that needs a capability the
   provider lacks instead of letting the provider ignore a field. In particular a
   provider without `writeMode` is never given `mode: 'write'`, and adapters must map
   `read-only` onto a restriction the CLI actually enforces.
@@ -266,7 +268,8 @@ cli ──► container ──► orchestration ──► workflows, context, pe
   tool that runs agents on it (executables, tool allow-lists, paths).
 - **Workflow settings** (`src/config/settings.ts`) are the only thing a project may
   set, in `.harness/config.json` → `workflows`. That covers providers per role
-  (ids only), models (`ModelNameSchema`: can never look like a flag), timeouts,
+  (ids only), models (`ModelNameSchema`: can never look like a flag), reasoning
+  efforts per role (`efforts`, an enum), timeouts,
   `maxCorrections` 0 or 1, `maxRevisions` ≤ 5, and the validation selection. A project
   may also set a restricted `routing` block (`ProjectRoutingSchema`: keyword rules,
   per-category workflow settings, fallback provider ids, budgets that can only lower).
@@ -349,7 +352,11 @@ write-mode `executeAgent` call with the agent the person chose, in the project's
 checkout on its current branch, under the checkout lease: no task, branch, validation
 or commit, and no provider fallback. They exist only for requests a person types;
 never start one from agent output or a workflow. Follow-ups continue the session of
-the last successful turn, kept in dashboard memory.
+the last successful turn, kept in dashboard memory; the reasoning effort may change per
+turn. Effort hints and per-phase suggestions come from `config/efforts.ts`
+(`EFFORT_GUIDE`, `RECOMMENDED_EFFORTS`), sent with the overview and model settings:
+they are shown next to the choice and never applied on their own. Saved efforts are
+checked against the provider's `reasoningEfforts` before they are written.
 `npm run dashboard` starts the local server.
 
 ### 7. Output conventions
@@ -852,7 +859,9 @@ the adapters:
   a new flag, add it there.
 - **Never bypass protections.** No `--dangerously-*`, `bypassPermissions`,
   `danger-full-access`, `--full-auto`, `--approve-for-me`, and no Codex `-c`
-  overrides. `assertNoBypassFlags` enforces this at runtime, and the args tests
+  overrides except `model_reasoning_effort` with a level from
+  `CODEX_REASONING_EFFORTS` (`codex exec` has no flag for it; `assertOnlyEffortOverride`
+  refuses any other). `assertNoBypassFlags` enforces this at runtime, and the args tests
   enforce it for every mode. Read-only must be enforced by the CLI itself (Claude:
   tools removed; Codex: sandbox), not by the prompt.
 - **Prompts go on stdin**, never in argv.
