@@ -29,7 +29,8 @@ export interface DashboardSkill {
   name: string;
   description: string;
   agent: 'codex' | 'claude-code';
-  source: 'project' | 'personal' | 'built-in';
+  source: 'project' | 'personal' | 'built-in' | 'plugin';
+  plugin?: string;
 }
 
 export interface TaskRequest {

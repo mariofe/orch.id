@@ -5,8 +5,12 @@ import { Icon, Notice, useResource } from './ui.js';
 
 const agentNames = { codex: 'Codex', 'claude-code': 'Claude Code' } as const;
 
+function identifier(skill: DashboardSkill): string {
+  return skill.plugin ? `${skill.plugin}:${skill.name}` : skill.name;
+}
+
 function reference(skill: DashboardSkill): string {
-  const command = skill.agent === 'codex' ? `$${skill.name}` : `/${skill.name}`;
+  const command = skill.agent === 'codex' ? `$${skill.name}` : `/${identifier(skill)}`;
   return `Use the ${command} skill when working with ${agentNames[skill.agent]}.`;
 }
 
@@ -29,10 +33,14 @@ export function PromptSkills({
     expanded && projectId ? `/projects/${encodeURIComponent(projectId)}/skills` : null,
   );
   const search = query.trim().toLowerCase();
-  const available = result?.data?.filter(({ agent }) => agentId === undefined || agent === agentId);
-  const skills = available?.filter(({ name, description, agent }) =>
-    `${name} ${description} ${agentNames[agent]}`.toLowerCase().includes(search),
-  );
+  const available = result?.data;
+  const skills = available
+    ?.filter((skill) =>
+      `${identifier(skill)} ${skill.description} ${agentNames[skill.agent]}`
+        .toLowerCase()
+        .includes(search),
+    )
+    .sort((a, b) => Number(b.agent === agentId) - Number(a.agent === agentId));
   return (
     <details
       className="advanced"
@@ -49,9 +57,7 @@ export function PromptSkills({
           {projectId && !result && <p role="status">Loading skills…</p>}
           {result?.error && <Notice>{result.error}</Notice>}
           {available?.length === 0 && (
-            <p className="muted">
-              No local skills found{agentId ? ' for this agent' : ' for this project'}.
-            </p>
+            <p className="muted">No local skills found for this project.</p>
           )}
           {!!available?.length && (
             <>
@@ -71,31 +77,36 @@ export function PromptSkills({
                   const added = requirements.split('\n').includes(instruction);
                   const next = [requirements.trimEnd(), instruction].filter(Boolean).join('\n\n');
                   const tooLong = next.length > limit;
+                  const compatible = agentId === undefined || skill.agent === agentId;
                   return (
-                    <li key={`${skill.agent}:${skill.name}`}>
+                    <li key={`${skill.agent}:${identifier(skill)}`}>
                       <div>
-                        <strong>{skill.name}</strong>
+                        <strong>{identifier(skill)}</strong>
                         <small className="muted">
                           {agentNames[skill.agent]} · {skill.source}
                         </small>
                         {skill.description && <p>{skill.description}</p>}
                       </div>
-                      <button
-                        type="button"
-                        className="button"
-                        aria-label={
-                          added
-                            ? `${skill.name} added`
-                            : `Add ${skill.name} for ${agentNames[skill.agent]}`
-                        }
-                        disabled={added || tooLong}
-                        title={tooLong ? 'The prompt is at its character limit' : undefined}
-                        onClick={() => {
-                          onChange(next);
-                        }}
-                      >
-                        {added ? 'Added' : 'Add to prompt'}
-                      </button>
+                      {compatible ? (
+                        <button
+                          type="button"
+                          className="button"
+                          aria-label={
+                            added
+                              ? `${skill.name} added`
+                              : `Add ${skill.name} for ${agentNames[skill.agent]}`
+                          }
+                          disabled={added || tooLong}
+                          title={tooLong ? 'The prompt is at its character limit' : undefined}
+                          onClick={() => {
+                            onChange(next);
+                          }}
+                        >
+                          {added ? 'Added' : 'Add to prompt'}
+                        </button>
+                      ) : (
+                        <small className="muted">Select {agentNames[skill.agent]} to add</small>
+                      )}
                     </li>
                   );
                 })}

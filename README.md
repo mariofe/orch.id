@@ -134,7 +134,9 @@ Choose **Stay on current branch** under **Git checkout** to work directly on a
 clean, checked-out branch. The task starts from HEAD and leaves its edits
 uncommitted for review.
 Expand **Available skills** when creating a task or sending a quick edit to
-browse local skill descriptions and add a reference to the prompt. Project
+browse local skill descriptions and add a reference to the prompt. Quick Edit
+lists both agents' skills and lets you add those for the selected agent.
+Enabled Claude Code plugin skills appear with their plugin names. Project
 skills need to be present in the checkout the task uses.
 
 Press `N` for a new task or `/` to search the queue. Open a task to follow its
