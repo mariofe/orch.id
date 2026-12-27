@@ -101,6 +101,25 @@ describe('CodexProvider.run', () => {
     expect(types.at(-1)).toBe('completed');
   });
 
+  it('reports repeated approval failures as one actionable warning', async () => {
+    const events: AgentExecutionEvent[] = [];
+    const rejection = [
+      'ERROR codex_app_server::bespoke_event_handling: client approval request failed',
+      String.raw`ERROR codex_core::tools::router: error=exec_command failed: CreateProcess { message: "Rejected(\"approval request failed\")" }`,
+    ].join('\n');
+    const { provider } = setup(() => ({
+      stdout: fixture('codex/success-structured.jsonl'),
+      stderr: [rejection, rejection, 'WARN other diagnostic'].join('\n'),
+    }));
+    await run(provider, {}, events);
+    expect(events.flatMap((event) => (event.type === 'diagnostic' ? [event.message] : []))).toEqual(
+      [
+        'Codex blocked a command that needed approval. Run browser or local server checks as approved project validation commands.',
+        'WARN other diagnostic',
+      ],
+    );
+  });
+
   it('sums usage over turns and falls back to the last agent message', async () => {
     const events: AgentExecutionEvent[] = [];
     const { provider } = setup(() => ({ stdout: fixture('codex/two-turns.jsonl') }));

@@ -94,6 +94,12 @@ When the agent hits a permission or sandbox boundary, the run still **succeeds**
 agent explains that it could not proceed. Claude Code's denials also appear as
 `diagnostic` warning events.
 
+For browser checks that need a local server, use a project script that starts the
+server on loopback, runs the checks, and closes the server. Add the script to
+`validation.commands` in the project's `.harness/config.json` and commit it before
+the task starts. Once approved, the harness runs it as part of Validation, separately
+from the agent's CLI.
+
 In read-only Claude Code tasks, including Architect, request a local skill by
 its slash name: pick it from the `/` suggestions, use **Add to prompt**, or write
 `Use the /skill-name skill`. A `/name` anywhere in the request counts when a

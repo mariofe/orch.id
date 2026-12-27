@@ -47,6 +47,8 @@ export interface CodexProviderOptions {
 }
 
 const UNTRUSTED_DIRECTORY = /not inside a trusted directory|skip-git-repo-check/i;
+const APPROVAL_REJECTED =
+  /codex_app_server::bespoke_event_handling: client approval request failed|codex_core::tools::router: error=exec_command failed: CreateProcess.*Rejected\(\\?"approval request failed\\?"\)/;
 
 /**
  * Adapter for `codex exec`, using the user's existing Codex login (ChatGPT
@@ -115,6 +117,7 @@ export class CodexProvider implements AgentProvider {
       context.emit(event);
     });
 
+    let approvalReported = false;
     let result: ProcessResult;
     try {
       result = await this.options.processRunner.run({
@@ -129,6 +132,18 @@ export class CodexProvider implements AgentProvider {
         onStderrLine: (line) => {
           const text = line.trim();
           if (text.length === 0 || text === 'Reading additional input from stdin...') return;
+          if (APPROVAL_REJECTED.test(text)) {
+            if (!approvalReported) {
+              approvalReported = true;
+              context.emit({
+                type: 'diagnostic',
+                level: 'warn',
+                message:
+                  'Codex blocked a command that needed approval. Run browser or local server checks as approved project validation commands.',
+              });
+            }
+            return;
+          }
           context.emit({
             type: 'diagnostic',
             level: /\b(ERROR|WARN(ING)?)\b/.test(text) ? 'warn' : 'info',
