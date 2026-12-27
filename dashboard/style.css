@@ -50,7 +50,7 @@
   --blue-tint: light-dark(#e3eaf2, #1b2430);
   --mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
   --radius: 6px;
-  --measure: 62rem;
+  --measure: 74.4rem;
 }
 :root[data-theme='light'] {
   color-scheme: light;
@@ -1917,6 +1917,19 @@ a:hover {
   display: flex;
   align-items: center;
   gap: 12px;
+  min-width: 0;
+}
+.topbar-tools .checkout-branch {
+  max-width: 13rem;
+}
+.topbar-tools .checkout-branch code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.topbar-tools .checkout-branch svg,
+.topbar-tools .live {
+  flex: none;
 }
 .scope-select {
   max-width: 13rem;
@@ -2342,7 +2355,7 @@ textarea {
   margin-top: 0;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 1050px) {
   .topbar {
     flex-wrap: wrap;
     gap: 10px 16px;
@@ -2367,6 +2380,9 @@ textarea {
   .topbar-tools {
     order: 2;
   }
+}
+
+@media (max-width: 760px) {
   .task-row {
     grid-template-columns: minmax(0, 1fr) auto;
   }
