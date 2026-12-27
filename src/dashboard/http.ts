@@ -267,6 +267,13 @@ async function api(
       ),
     );
   }
+  if (resource === 'models' && id === 'commands' && action === undefined && method === 'PUT')
+    return ok(
+      await service.setAllowedCommands(
+        z.strictObject({ rules: z.array(z.string().max(220)).max(40) }).parse(await body(request))
+          .rules,
+      ),
+    );
   if (resource === 'models' && id && action === 'effort' && method === 'PUT')
     return ok(
       await service.setProviderEffort(

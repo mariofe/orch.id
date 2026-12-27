@@ -1,23 +1,22 @@
 import { useState, type SyntheticEvent } from 'react';
 
 import type { ModelSettings, Overview, WorkflowKind } from '../src/dashboard/types.js';
-import { commonEfforts, EffortChoice, EffortLegend } from './effort.js';
-import { api, Dialog, Icon, messageOf, Notice } from './ui.js';
+import { commonEfforts, EffortChoice } from './effort.js';
+import { api, messageOf, Notice } from './ui.js';
 
 const OTHER = '\u0000other';
 
 type PhaseScope = 'defaults' | WorkflowKind;
 type PhaseRole = Overview['roles'][WorkflowKind][number];
 
-function PhaseDefaults({
+/** Per-workflow, per-phase agent, model and effort defaults, edited in place. */
+export function PhaseDefaults({
   settings,
   roles,
-  onClose,
   onSaved,
 }: {
   settings: ModelSettings;
   roles: Overview['roles'];
-  onClose: () => void;
   onSaved: () => void;
 }) {
   const [scope, setScope] = useState<PhaseScope>('defaults');
@@ -26,57 +25,50 @@ function PhaseDefaults({
   const phases = scope === 'defaults' ? [...new Set(Object.values(roles).flat())] : roles[scope];
   const role = phases.includes(selected) ? selected : phases[0];
   return (
-    <Dialog title="Phase defaults" onClose={onClose}>
-      <div className="form">
-        <p>
-          Set an agent and model for a phase. Project settings and individual task choices can
-          override these defaults.
-        </p>
-        <div className="form-row">
-          <label>
-            Workflow
-            <select
-              value={scope}
-              onChange={(event) => {
-                setScope(event.target.value as PhaseScope);
-              }}
-            >
-              <option value="defaults">All workflows</option>
-              {scopes.map((kind) => (
-                <option key={kind} value={kind}>
-                  {kind}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Phase
-            <select
-              value={role}
-              onChange={(event) => {
-                setSelected(event.target.value as PhaseRole);
-              }}
-            >
-              {phases.map((phase) => (
-                <option key={phase} value={phase}>
-                  {phase}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-        {role && (
-          <PhaseDefaultForm
-            key={`${scope}:${role}`}
-            settings={settings}
-            scope={scope}
-            role={role}
-            onClose={onClose}
-            onSaved={onSaved}
-          />
-        )}
+    <div className="form">
+      <div className="form-row">
+        <label>
+          Workflow
+          <select
+            value={scope}
+            onChange={(event) => {
+              setScope(event.target.value as PhaseScope);
+            }}
+          >
+            <option value="defaults">All workflows</option>
+            {scopes.map((kind) => (
+              <option key={kind} value={kind}>
+                {kind}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Phase
+          <select
+            value={role}
+            onChange={(event) => {
+              setSelected(event.target.value as PhaseRole);
+            }}
+          >
+            {phases.map((phase) => (
+              <option key={phase} value={phase}>
+                {phase}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
-    </Dialog>
+      {role && (
+        <PhaseDefaultForm
+          key={`${scope}:${role}`}
+          settings={settings}
+          scope={scope}
+          role={role}
+          onSaved={onSaved}
+        />
+      )}
+    </div>
   );
 }
 
@@ -84,13 +76,11 @@ function PhaseDefaultForm({
   settings,
   scope,
   role,
-  onClose,
   onSaved,
 }: {
   settings: ModelSettings;
   scope: PhaseScope;
   role: PhaseRole;
-  onClose: () => void;
   onSaved: () => void;
 }) {
   const saved = settings.phaseDefaults[scope];
@@ -98,6 +88,7 @@ function PhaseDefaultForm({
   const [model, setModel] = useState(saved?.models?.[role] ?? '');
   const [effort, setEffort] = useState<string>(saved?.efforts?.[role] ?? '');
   const [saving, setSaving] = useState(false);
+  const [done, setDone] = useState(false);
   const [error, setError] = useState<string>();
   const providerId =
     agent || (scope !== 'defaults' ? settings.phaseDefaults.defaults?.agents?.[role] : undefined);
@@ -111,6 +102,7 @@ function PhaseDefaultForm({
   async function submit(event: SyntheticEvent) {
     event.preventDefault();
     setSaving(true);
+    setDone(false);
     setError(undefined);
     try {
       await api('/models/phases', 'PUT', {
@@ -121,7 +113,7 @@ function PhaseDefaultForm({
         effort: effort || null,
       });
       onSaved();
-      onClose();
+      setDone(true);
     } catch (cause) {
       setError(messageOf(cause));
     } finally {
@@ -181,17 +173,12 @@ function PhaseDefaultForm({
           label={`${role} reasoning effort`}
         />
       </label>
-      <p className="model-editor-file">
-        Saved in <code>{settings.configFile}</code>
-      </p>
       {error && <Notice>{error}</Notice>}
-      <div className="dialog-actions">
-        <button type="button" className="button" onClick={onClose}>
-          Cancel
-        </button>
+      <div className="form-actions">
         <button type="submit" className="button primary" disabled={saving}>
-          {saving ? 'Saving…' : 'Save default'}
+          {saving ? 'Saving…' : 'Save phase default'}
         </button>
+        {done && <span role="status">Saved.</span>}
       </div>
     </form>
   );
@@ -288,38 +275,30 @@ function ProviderEffort({
   );
 }
 
-/** Shows the config file in the system file manager. Icon only. */
-export function RevealConfigButton({ settings }: { settings: ModelSettings }) {
+/** Shows the config file in the system file manager. */
+export function RevealConfigButton() {
   const [error, setError] = useState<string>();
-  const label = error ?? `Show ${settings.configFile} in the file manager`;
   return (
-    <button
-      type="button"
-      className={`icon-button tiny${error ? ' warn' : ''}`}
-      title={label}
-      aria-label={label}
-      onClick={() => {
-        setError(undefined);
-        void api('/models/reveal', 'POST').catch((cause: unknown) => {
-          setError(messageOf(cause));
-        });
-      }}
-    >
-      <Icon name="folder" size={14} />
-    </button>
+    <>
+      <button
+        type="button"
+        className="text-button link"
+        onClick={() => {
+          setError(undefined);
+          void api('/models/reveal', 'POST').catch((cause: unknown) => {
+            setError(messageOf(cause));
+          });
+        }}
+      >
+        Show in file manager
+      </button>
+      {error && <span className="negative"> {error}</span>}
+    </>
   );
 }
 
-/** Edits each provider's default model; saved to the config file and used at once. */
-export function ModelEditor({
-  settings,
-  onClose,
-  onSaved,
-}: {
-  settings: ModelSettings;
-  onClose: () => void;
-  onSaved: () => void;
-}) {
+/** Each agent's default model and effort; saved to the config file and used at once. */
+export function ModelForm({ settings, onSaved }: { settings: ModelSettings; onSaved: () => void }) {
   const [values, setValues] = useState<Record<string, string>>(() =>
     Object.fromEntries(settings.providers.map((p) => [p.id, p.model ?? ''])),
   );
@@ -327,10 +306,12 @@ export function ModelEditor({
     Object.fromEntries(settings.providers.map((p) => [p.id, p.effort ?? ''])),
   );
   const [saving, setSaving] = useState(false);
+  const [done, setDone] = useState(false);
   const [error, setError] = useState<string>();
   const submit = async (event: SyntheticEvent) => {
     event.preventDefault();
     setSaving(true);
+    setDone(false);
     setError(undefined);
     try {
       for (const p of settings.providers) {
@@ -348,7 +329,7 @@ export function ModelEditor({
         });
       }
       onSaved();
-      onClose();
+      setDone(true);
     } catch (cause) {
       setError(messageOf(cause));
     } finally {
@@ -356,227 +337,56 @@ export function ModelEditor({
     }
   };
   return (
-    <Dialog title="Default models" onClose={onClose}>
-      <form className="form model-editor" onSubmit={(event) => void submit(event)}>
-        <p className="model-editor-file">
-          Saved in <code>{settings.configFile}</code> <RevealConfigButton settings={settings} />
-        </p>
-        {settings.providers.map((p, index) => (
-          <div key={p.id} className="model-field">
-            <span>{p.name}</span>
-            <ModelChoice
-              provider={p}
-              value={values[p.id] ?? ''}
-              autoFocus={index === 0}
-              onChange={(value) => {
-                setValues((current) => ({ ...current, [p.id]: value }));
-              }}
-            />
-            <span className="model-field-label">Reasoning</span>
-            <ProviderEffort
-              settings={settings}
-              provider={p}
-              model={(values[p.id] ?? '').trim()}
-              value={efforts[p.id] ?? ''}
-              onChange={(value) => {
-                setEfforts((current) => ({ ...current, [p.id]: value }));
-              }}
-            />
-          </div>
-        ))}
-        <EffortLegend
-          guide={settings.effortGuide}
-          efforts={[...new Set(settings.providers.flatMap((p) => p.efforts))]}
-        />
-        <p>
-          Used for tasks started from now on, here and in the CLI. Leave a field empty to use the
-          CLI&apos;s own default. A model or effort chosen for a phase or a single task still wins.
-        </p>
-        {error && <Notice>{error}</Notice>}
-        <div className="dialog-actions">
-          <button type="button" className="button" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="button primary" disabled={saving}>
-            <Icon name="check" size={15} /> {saving ? 'Saving…' : 'Save'}
-          </button>
-        </div>
-      </form>
-    </Dialog>
-  );
-}
-
-/** A starting point that keeps token use down; the person edits it to taste. */
-function exampleConfig(settings: ModelSettings): string {
-  const suggestions: Record<string, string> = {
-    'claude-code': 'sonnet',
-    codex: 'gpt-6.2-sol',
-  };
-  const providers = Object.fromEntries(
-    settings.providers.map((p) => [p.id, { model: p.model ?? suggestions[p.id] ?? 'model-name' }]),
-  );
-  return JSON.stringify({ providers }, null, 2);
-}
-
-/** Each agent's model, always visible in the top bar; click to change them. */
-export function ModelPills({
-  settings,
-  roles,
-  onChanged,
-}: {
-  settings: ModelSettings | undefined;
-  roles: Overview['roles'] | undefined;
-  onChanged: () => void;
-}) {
-  const [editing, setEditing] = useState(false);
-  const [editingPhases, setEditingPhases] = useState(false);
-  if (!settings) return null;
-  return (
-    <div className="model-pills" aria-label="Agent models">
-      {settings.providers.map((p) => {
-        const missing = p.model === null;
-        const title = `${
-          missing
-            ? `${p.name} has no model set in ${settings.configFile}: it uses its CLI's default model.`
-            : `${p.name} uses ${p.model}${p.effort ? ` at ${p.effort} reasoning effort` : ''} (set in ${settings.configFile}).`
-        } Click to change.`;
-        return (
-          <button
-            type="button"
-            key={p.id}
-            className={`model-pill${missing ? ' warn' : ''}`}
-            title={title}
-            aria-label={title}
-            onClick={() => {
-              setEditing(true);
+    <form className="form model-editor" onSubmit={(event) => void submit(event)}>
+      {settings.providers.map((p) => (
+        <div key={p.id} className="model-field">
+          <span>{p.name}</span>
+          <ModelChoice
+            provider={p}
+            value={values[p.id] ?? ''}
+            autoFocus={false}
+            onChange={(value) => {
+              setValues((current) => ({ ...current, [p.id]: value }));
             }}
-          >
-            <Icon name={missing ? 'alert' : 'zap'} size={13} />
-            <span className="model-provider">{p.name}</span>
-            <code>
-              {p.model ?? 'CLI default'}
-              {p.effort && ` · ${p.effort}`}
-            </code>
-          </button>
-        );
-      })}
-      <RevealConfigButton settings={settings} />
-      {roles && (
-        <button
-          type="button"
-          className="button"
-          onClick={() => {
-            setEditingPhases(true);
-          }}
-        >
-          <Icon name="settings" size={14} /> Phase defaults
+          />
+          <span className="model-field-label">Reasoning</span>
+          <ProviderEffort
+            settings={settings}
+            provider={p}
+            model={(values[p.id] ?? '').trim()}
+            value={efforts[p.id] ?? ''}
+            onChange={(value) => {
+              setEfforts((current) => ({ ...current, [p.id]: value }));
+            }}
+          />
+        </div>
+      ))}
+      {error && <Notice>{error}</Notice>}
+      <div className="form-actions">
+        <button type="submit" className="button primary" disabled={saving}>
+          {saving ? 'Saving…' : 'Save models'}
         </button>
-      )}
-      {editingPhases && roles && (
-        <PhaseDefaults
-          settings={settings}
-          roles={roles}
-          onClose={() => {
-            setEditingPhases(false);
-          }}
-          onSaved={onChanged}
-        />
-      )}
-      {editing && (
-        <ModelEditor
-          settings={settings}
-          onSaved={onChanged}
-          onClose={() => {
-            setEditing(false);
-          }}
-        />
-      )}
-    </div>
+        {done && <span role="status">Saved.</span>}
+      </div>
+    </form>
   );
 }
 
-/** A warning banner while models are not configured, or a restart is needed. */
-export function ModelWarning({
-  settings,
-  onChanged,
-}: {
-  settings: ModelSettings | undefined;
-  onChanged: () => void;
-}) {
-  const [copied, setCopied] = useState(false);
-  const [editing, setEditing] = useState(false);
+/** One line while models are not set or the config changed; the fix lives in Settings. */
+export function ModelWarning({ settings }: { settings: ModelSettings | undefined }) {
   if (!settings) return null;
   const { warnings, error, restartNeeded } = settings;
   if (warnings.length === 0 && error === null && !restartNeeded) return null;
-  const example = exampleConfig(settings);
-  if (warnings.length === 0 && error === null) {
-    return (
-      <div className="notice warning" role="status">
-        <Icon name="refresh" />
-        <div>
-          <strong>Restart the dashboard to use the new models.</strong> {settings.configFile}{' '}
-          changed since it started; tasks started here still use the old ones. The CLI uses the new
-          ones right away.
-        </div>
-      </div>
-    );
-  }
+  const text =
+    error !== null
+      ? `The config file can't be used: ${error}`
+      : warnings.length > 0
+        ? 'No agent models set, so each CLI uses its own default, often the most expensive one.'
+        : 'Models changed since the dashboard started. Restart it to use them for new tasks here.';
   return (
-    <div className="notice warning model-warning" role="alert">
-      <Icon name="alert" />
-      <div>
-        <strong>
-          {error === null
-            ? 'Agent models are not configured: this can use up tokens fast.'
-            : `Your config file can't be used: ${error}`}
-        </strong>
-        <ul>
-          {warnings.map((warning) => (
-            <li key={warning}>{warning}</li>
-          ))}
-        </ul>
-        {error === null && (
-          <>
-            <p>
-              Choose them here, or save something like this as <code>{settings.configFile}</code>:
-            </p>
-            <pre>{example}</pre>
-            <button
-              type="button"
-              className="button primary"
-              onClick={() => {
-                setEditing(true);
-              }}
-            >
-              <Icon name="edit" size={15} /> Choose models
-            </button>{' '}
-            <button
-              type="button"
-              className="button"
-              onClick={() => {
-                void navigator.clipboard.writeText(example).then(
-                  () => {
-                    setCopied(true);
-                  },
-                  () => undefined,
-                );
-              }}
-            >
-              <Icon name="copy" size={15} /> {copied ? 'Copied' : 'Copy'}
-            </button>
-            {editing && (
-              <ModelEditor
-                settings={settings}
-                onSaved={onChanged}
-                onClose={() => {
-                  setEditing(false);
-                }}
-              />
-            )}
-          </>
-        )}
-      </div>
-    </div>
+    <p className="line-notice" role={error !== null ? 'alert' : 'status'}>
+      {text} {(error !== null || warnings.length > 0) && <a href="#/settings">Set models</a>}
+    </p>
   );
 }
 

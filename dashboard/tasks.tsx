@@ -14,12 +14,10 @@ import type {
 import {
   api,
   Dialog,
-  Empty,
   formText,
   Icon,
   messageOf,
   Notice,
-  number,
   shortDate,
   Status,
   type IconName,
@@ -81,19 +79,8 @@ export function TasksPage({
   ).length;
   const approvals = tasks.filter((task) => task.status === 'awaiting-approval').length;
   const completed = tasks.filter((task) => task.status === 'succeeded').length;
-  const stats = [
-    { label: 'Active runs', value: active, icon: 'play', color: 'violet' },
-    { label: 'Needs approval', value: approvals, icon: 'clock', color: 'amber' },
-    { label: 'Completed', value: completed, icon: 'check', color: 'green' },
-    {
-      label: 'Agent calls',
-      value: overview?.metrics.agentAttempts ?? 0,
-      icon: 'usage',
-      color: 'blue',
-    },
-  ] satisfies { label: string; value: number; icon: IconName; color: string }[];
   const filters = [
-    { id: 'all', label: 'All tasks', count: tasks.length },
+    { id: 'all', label: 'All', count: tasks.length },
     { id: 'active', label: 'Active', count: active },
     { id: 'approval', label: 'Approval', count: approvals },
     { id: 'completed', label: 'Completed', count: completed },
@@ -111,17 +98,28 @@ export function TasksPage({
     if (filter === 'completed') return task.status === 'succeeded';
     return true;
   });
+  const start = (
+    <ul className="plain-list workflow-list" aria-label="Start a workflow">
+      {(Object.keys(workflows) as WorkflowKind[]).map((kind) => (
+        <li key={kind}>
+          <button
+            type="button"
+            className="workflow-option"
+            onClick={() => {
+              create(kind);
+            }}
+          >
+            <strong>{workflows[kind].name}</strong>
+            <span>{workflows[kind].description}</span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
   return (
     <>
       <header className="page-heading">
-        <div>
-          <h1>Tasks</h1>
-          <p>
-            {scope
-              ? `Workflow runs for ${scope.name}.`
-              : 'Track and manage workflow runs across your projects.'}
-          </p>
-        </div>
+        <h1>{scope ? `Tasks in ${scope.name}` : 'Tasks'}</h1>
         <button
           type="button"
           className="button primary"
@@ -130,45 +128,11 @@ export function TasksPage({
             create();
           }}
         >
-          <Icon name="plus" /> New task <kbd aria-hidden="true">N</kbd>
+          New task <kbd aria-hidden="true">N</kbd>
         </button>
       </header>
-      <div className="stats-grid">
-        {stats.map((item) => (
-          <div className="card stat" key={item.label}>
-            <div className="stat-heading">
-              <span className={`icon-tile ${item.color}`}>
-                <Icon name={item.icon} size={16} />
-              </span>
-              <span>{item.label}</span>
-            </div>
-            <div className="stat-value">{overview ? number.format(item.value) : '—'}</div>
-          </div>
-        ))}
-      </div>
-      <div className="workspace-grid">
-        <section className="card task-queue" aria-label="Task queue">
-          <div className="section-heading">
-            <div>
-              <h2>Task queue</h2>
-              <p>Search runs by task, workflow, or branch.</p>
-            </div>
-            <label className="search-field">
-              <Icon name="search" size={16} />
-              <input
-                type="search"
-                ref={searchRef}
-                value={query}
-                onChange={(event) => {
-                  setQuery(event.target.value);
-                }}
-                placeholder="Search tasks"
-                aria-label="Search tasks"
-                aria-keyshortcuts="/"
-              />
-              <kbd aria-hidden="true">/</kbd>
-            </label>
-          </div>
+      {tasks.length > 0 && (
+        <div className="task-tools">
           <div className="filters" aria-label="Filter tasks">
             {filters.map((tab) => (
               <button
@@ -180,143 +144,82 @@ export function TasksPage({
                   setFilter(tab.id);
                 }}
               >
-                {tab.label}
-                {tab.id === 'all' && <span>{tab.count}</span>}
+                {tab.label} <span>{tab.count}</span>
               </button>
             ))}
           </div>
-          {visible.length > 0 ? (
-            <div className="table-scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Task</th>
-                    <th>Workflow</th>
-                    <th>Status</th>
-                    <th>Updated</th>
-                    <th aria-label="Open task" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {visible.map((row) => (
-                    <tr key={row.taskId}>
-                      <td>
-                        <button
-                          className="text-button task-name"
-                          type="button"
-                          onClick={() => {
-                            select(row.taskId);
-                          }}
-                        >
-                          {row.title}
-                        </button>
-                        <small>
-                          {overview?.projects.find(({ id }) => id === row.projectId)?.name}
-                        </small>
-                      </td>
-                      <td>
-                        <span className="workflow-tag">{workflowLabel(row.workflow)}</span>
-                      </td>
-                      <td>
-                        <Status value={rowStatus(row)} />
-                      </td>
-                      <td className="date-cell">{shortDate(row.updatedAt)}</td>
-                      <td>
-                        <button
-                          type="button"
-                          className="icon-button"
-                          aria-label={`Open ${row.title}`}
-                          onClick={() => {
-                            select(row.taskId);
-                          }}
-                        >
-                          <Icon name="chevron" size={15} />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : !overview ? (
-            <Empty title="Loading tasks" />
-          ) : tasks.length ? (
-            <Empty icon="search" title="No matching tasks">
-              <p>Try a different search or filter.</p>
+          <label className="search-field">
+            <Icon name="search" size={15} />
+            <input
+              type="search"
+              ref={searchRef}
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
+              }}
+              placeholder="Search"
+              aria-label="Search tasks"
+              aria-keyshortcuts="/"
+            />
+            <kbd aria-hidden="true">/</kbd>
+          </label>
+        </div>
+      )}
+      {visible.length > 0 ? (
+        <ul className="plain-list task-list" aria-label="Tasks">
+          {visible.map((row) => (
+            <li key={row.taskId}>
               <button
-                className="button"
                 type="button"
+                className="task-row"
                 onClick={() => {
-                  setQuery('');
-                  setFilter('all');
+                  select(row.taskId);
                 }}
               >
-                Clear filters
+                <span className="task-row-title">
+                  <strong>{row.title}</strong>
+                  <small>
+                    {workflowLabel(row.workflow)}
+                    {!scope &&
+                      ` · ${overview?.projects.find(({ id }) => id === row.projectId)?.name ?? ''}`}
+                    {row.branch && ` · ${row.branch}`}
+                  </small>
+                </span>
+                <Status value={rowStatus(row)} />
+                <time dateTime={row.updatedAt}>{shortDate(row.updatedAt)}</time>
               </button>
-            </Empty>
-          ) : (
-            <Empty icon="terminal" title="No tasks yet">
-              <p>
-                {overview.projects.length
-                  ? 'Start a workflow to see its progress and results here.'
-                  : 'Add a local Git repository to start your first task.'}
-              </p>
-              <button
-                type="button"
-                className="button"
-                onClick={
-                  overview.projects.length
-                    ? () => {
-                        create();
-                      }
-                    : addProject
-                }
-              >
-                <Icon name="plus" size={16} />{' '}
-                {overview.projects.length ? 'Create a task' : 'Add project'}
-              </button>
-            </Empty>
-          )}
-          <div className="card-footer">
-            <span>
-              {visible.length} {visible.length === 1 ? 'task' : 'tasks'}
-            </span>
-            <span>
-              <Icon name="refresh" size={13} /> Updates automatically
-            </span>
-          </div>
+            </li>
+          ))}
+        </ul>
+      ) : !overview ? (
+        <p className="muted">Loading…</p>
+      ) : tasks.length ? (
+        <p className="muted">
+          No tasks match.{' '}
+          <button
+            className="text-button link"
+            type="button"
+            onClick={() => {
+              setQuery('');
+              setFilter('all');
+            }}
+          >
+            Clear the filter
+          </button>
+        </p>
+      ) : overview.projects.length ? (
+        <section className="first-run">
+          <p>No tasks yet. Pick a workflow to start one.</p>
+          {start}
         </section>
-        <aside className="card workflow-library" aria-label="Workflow library">
-          <div className="section-heading">
-            <div>
-              <h2>Workflows</h2>
-              <p>Start from a predefined workflow.</p>
-            </div>
-            <Icon name="layers" size={18} />
-          </div>
-          <div className="workflow-list">
-            {(Object.keys(workflows) as WorkflowKind[]).map((kind) => (
-              <button
-                type="button"
-                key={kind}
-                className="workflow-option"
-                onClick={() => {
-                  create(kind);
-                }}
-              >
-                <span className={`workflow-mark workflow-${kind}`}>
-                  <Icon name={workflows[kind].icon} size={17} />
-                </span>
-                <span>
-                  <strong>{workflows[kind].name}</strong>
-                  <small>{workflows[kind].description}</small>
-                </span>
-                <Icon name="chevron" size={15} />
-              </button>
-            ))}
-          </div>
-        </aside>
-      </div>
+      ) : (
+        <section className="first-run">
+          <p>Add a local Git repository to start your first task.</p>
+          <button type="button" className="button primary" onClick={addProject}>
+            Add project
+          </button>
+        </section>
+      )}
     </>
   );
 }

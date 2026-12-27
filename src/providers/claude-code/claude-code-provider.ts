@@ -68,6 +68,8 @@ export class ClaudeCodeProvider implements AgentProvider {
   defaultModel: string | undefined;
   /** The effort for requests without one; changeable at runtime too. */
   defaultEffort: ReasoningEffort | undefined;
+  /** Extra permission rules for write mode; changeable at runtime (dashboard Settings). */
+  allowedTools: readonly string[];
   readonly #executable: string;
 
   constructor(private readonly options: ClaudeCodeProviderOptions) {
@@ -75,11 +77,12 @@ export class ClaudeCodeProvider implements AgentProvider {
     this.defaultTimeoutMs = options.defaultTimeoutMs;
     this.defaultModel = options.defaultModel;
     this.defaultEffort = options.defaultEffort;
+    this.allowedTools = options.allowedTools ?? [];
   }
 
   async run(request: AgentRequest, context: AgentRunContext): Promise<AgentResponse> {
     const args = buildClaudeArgs(request, {
-      allowedTools: this.options.allowedTools ?? [],
+      allowedTools: this.allowedTools,
       ...(this.defaultModel !== undefined && { defaultModel: this.defaultModel }),
       ...(this.defaultEffort !== undefined && { defaultEffort: this.defaultEffort }),
       ...(context.outputJsonSchema && { outputJsonSchema: context.outputJsonSchema }),

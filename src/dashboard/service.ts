@@ -30,6 +30,7 @@ import {
   RECOMMENDED_EFFORTS,
   RECOMMENDED_QUICK_EDIT_EFFORT,
 } from '../config/efforts.js';
+import { COMMAND_PRESETS, CommandRuleError, parseCommandRules } from '../config/command-rules.js';
 import { HarnessError } from '../core/errors.js';
 import { buildReport } from '../evaluation/report.js';
 import { loadResults, RESULTS_FILE } from '../evaluation/results.js';
@@ -46,6 +47,7 @@ import {
   writeProviderEffort,
   writeProviderModel,
   writeRoleDefaults,
+  writeClaudeAllowedTools,
 } from './model-config.js';
 import type { WorkflowEvent } from '../orchestration/events.js';
 import { isTerminal } from '../orchestration/state-machine.js';
@@ -385,6 +387,29 @@ export class DashboardService {
   }
 
   /**
+   * Sets the shell commands write-mode Claude Code may run, in the config file, and
+   * uses them here at once. Only `Bash(command)` rules; an empty list removes them.
+   */
+  async setAllowedCommands(input: unknown): Promise<ModelSettings> {
+    try {
+      const rules = parseCommandRules(input);
+      await writeClaudeAllowedTools(this.#configFile(), rules);
+      const effective = (
+        await loadConfigWithSources({
+          home: this.container.home,
+          ...(this.#configPath !== undefined && { configPath: this.#configPath }),
+        })
+      ).config.providers['claude-code'].allowedTools;
+      this.container.setClaudeAllowedTools(effective);
+    } catch (error) {
+      if (error instanceof CommandRuleError) throw new DashboardError(400, error.message);
+      if (error instanceof ModelConfigError) throw new DashboardError(error.status, error.message);
+      throw error;
+    }
+    return this.modelSettings();
+  }
+
+  /**
    * Sets a provider's default reasoning effort in the config file and uses it
    * here at once, like `setProviderModel`. Null (or empty) removes it.
    */
@@ -593,6 +618,7 @@ export class DashboardService {
       JSON.stringify([
         ids.map((id) => [c.providers[id].model ?? null, c.providers[id].effort ?? null]),
         phaseDefaults(c),
+        c.providers['claude-code'].allowedTools,
       ]);
     const shown = this.#displayPath(file);
     const warnings: string[] = [];
@@ -613,6 +639,10 @@ export class DashboardService {
       providers,
       roleModels: roleModels(current),
       phaseDefaults: phaseDefaults(current),
+      commands: {
+        rules: [...current.providers['claude-code'].allowedTools],
+        presets: COMMAND_PRESETS.map((preset) => ({ ...preset, rules: [...preset.rules] })),
+      },
       effortGuide: this.#effortGuide(),
       warnings,
     };

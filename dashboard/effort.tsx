@@ -79,13 +79,15 @@ export function EffortChoice({
 export function EffortLegend({
   guide,
   efforts,
+  open = false,
 }: {
   guide: EffortGuide;
   efforts: readonly Effort[];
+  /** Shown as a plain list instead of a collapsed explanation. */
+  open?: boolean;
 }) {
-  return (
-    <details className="effort-legend">
-      <summary>Which reasoning effort should I pick?</summary>
+  const body = (
+    <>
       <dl>
         {guide.levels
           .filter((level) => efforts.includes(level.value))
@@ -96,7 +98,7 @@ export function EffortLegend({
             </div>
           ))}
       </dl>
-      <p>
+      <p className="muted">
         Suggested per phase:{' '}
         {Object.entries(guide.recommended)
           .map(
@@ -105,8 +107,15 @@ export function EffortLegend({
           )
           .join(', ')}
         ; quick edits {guide.levels.find((l) => l.value === guide.quickEdit)?.label}. Start lower
-        and raise it when a result falls short: it costs tokens on every call.
+        and raise it when a result falls short.
       </p>
+    </>
+  );
+  if (open) return <div className="effort-legend open">{body}</div>;
+  return (
+    <details className="effort-legend">
+      <summary>Which reasoning effort should I pick?</summary>
+      {body}
     </details>
   );
 }

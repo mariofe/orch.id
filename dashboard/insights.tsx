@@ -1,7 +1,6 @@
 import { useState } from 'react';
 
 import { ContextLeft } from './agent-context.js';
-import { ProviderCommands } from './provider-commands.js';
 
 import type { BenchmarkReport, Overview } from '../src/dashboard/types.js';
 import { duration, Empty, Icon, Notice, number, Status, usd, useResource } from './ui.js';
@@ -25,10 +24,7 @@ export function BenchmarksPage() {
   return (
     <>
       <header className="page-heading">
-        <div>
-          <h1>Benchmarks</h1>
-          <p>Compare completion, reliability, and resource use across agent strategies.</p>
-        </div>
+        <h1>Benchmarks</h1>
         <button
           type="button"
           className="button"
@@ -247,30 +243,26 @@ export function UsagePage({ overview }: { overview: Overview | undefined }) {
   return (
     <>
       <header className="page-heading">
-        <div>
-          <h1>Usage &amp; performance</h1>
-          <p>Execution timings and measured provider usage from recorded runs.</p>
-        </div>
+        <h1>Usage</h1>
       </header>
-      <div className="stats-grid">
+      <dl className="figures">
         {stats.map(({ label, value }) => (
-          <div className="card stat" key={label}>
-            <div className="stat-heading">{label}</div>
-            <div className="stat-value">{value}</div>
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{value}</dd>
           </div>
         ))}
-      </div>
-      <div className="detail-grid">
+      </dl>
+      <div>
         <section className="card">
           <div className="section-heading">
             <div>
-              <h2>Agent usage</h2>
+              <h2>By agent</h2>
               <p>
                 {metrics?.agentAttempts ?? 0} calls · {duration(metrics?.activeMs ?? null)} total
                 active time
               </p>
             </div>
-            <Icon name="usage" size={19} />
           </div>
           {metrics?.byProvider.length ? (
             <div className="table-scroll">
@@ -320,7 +312,6 @@ export function UsagePage({ overview }: { overview: Overview | undefined }) {
             </div>
           )}
         </section>
-        <ProviderCommands providers={overview?.providers ?? []} />
       </div>
     </>
   );

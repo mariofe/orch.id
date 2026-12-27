@@ -70,6 +70,20 @@ export async function writeProviderEffort(
   });
 }
 
+/** Sets `providers.claude-code.allowedTools`; an empty list removes the key. */
+export async function writeClaudeAllowedTools(
+  file: string,
+  rules: readonly string[],
+): Promise<void> {
+  await updateConfig(file, (raw) => {
+    const providers = object(raw['providers']);
+    const settings = { ...object(providers['claude-code']) };
+    if (rules.length === 0) delete settings['allowedTools'];
+    else settings['allowedTools'] = [...rules];
+    return withBlock(raw, 'providers', withBlock(providers, 'claude-code', settings));
+  });
+}
+
 /**
  * Sets `providers.<id>.model` in a config file (null removes it), keeping every
  * other key as written. Refuses a file that isn't valid JSON instead of replacing

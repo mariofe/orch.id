@@ -389,10 +389,7 @@ export function ProjectsPage({
   return (
     <>
       <header className="page-heading">
-        <div>
-          <h1>Projects</h1>
-          <p>Manage local Git repositories and inspect their harness configuration.</p>
-        </div>
+        <h1>Projects</h1>
         <button type="button" className="button primary" onClick={add}>
           <Icon name="plus" /> Add project
         </button>
@@ -629,10 +626,7 @@ export function MemoryPage({
   return (
     <>
       <header className="page-heading">
-        <div>
-          <h1>Project memory</h1>
-          <p>Inspect and review updates to the context used by project workflows.</p>
-        </div>
+        <h1>Project memory</h1>
         {project && (
           <button
             type="button"

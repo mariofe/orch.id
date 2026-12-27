@@ -48,6 +48,16 @@ It exits with a non-zero code if any provider is unavailable.
 }
 ```
 
+- `allowedTools` (Claude Code, write mode only) lists the shell commands an editing
+  agent may run, as Claude Code permission rules, e.g. `Bash(npm test)` or
+  `Bash(npm run *)`. Empty by default, so Claude Code can edit files but not run your
+  tests. Set it in the dashboard under **Settings → Commands** (presets for npm, pnpm,
+  Yarn and read-only Git, plus your own `Bash(...)` rules; `Bash(*)`, `sudo` and
+  protection-bypassing commands are refused there) or in this file. Each rule is one
+  `--allowedTools` argument; anything not listed stays denied. Read-only runs never get
+  them. The commands run your repository's own scripts, which an agent can edit, so
+  allow them only for repositories you trust. Codex needs no list: its
+  `workspace-write` sandbox runs commands inside the working directory, without network.
 - `timeoutMs` is the default per run. A request's `timeoutMs` takes precedence. On
   timeout or cancellation the CLI gets SIGTERM, then SIGKILL 5 s later.
 - `model` is the default when a request names none. Without it, the CLI's own default

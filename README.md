@@ -53,13 +53,13 @@ Check it, without spending tokens:
 
 - `harness doctor` prints a `Models` line, and a warning for each provider without one.
 - `harness route "some task"` shows the model each role will use.
-- The dashboard shows each agent's model in its top bar, and a warning banner while
-  none is configured. **Click a model there to change it**: the dashboard writes
-  `providers.<id>.model` into the config file (keeping everything else in it) and uses
-  it for new tasks right away, no restart. The folder button next to the models shows
-  the file in Finder (Explorer, or your file manager on Linux).
-- **Phase defaults** in the dashboard top bar sets an agent, model and reasoning
-  effort for a phase, across all workflows or for one workflow. Changes apply to new tasks
+- The dashboard shows a one-line warning while no model is configured. Change the
+  models on its **Settings** page: it writes `providers.<id>.model` into the config
+  file (keeping everything else in it) and uses it for new tasks right away, no
+  restart. **Show in file manager** there opens the file in Finder (Explorer, or your
+  file manager on Linux).
+- **Settings → Phase defaults** sets an agent, model and reasoning effort for a
+  phase, across all workflows or for one workflow. Changes apply to new tasks
   immediately. Project settings and per-task selections can override them.
 
 To spend more only where it matters, set models per role (`workflows.<kind>.models`,
@@ -86,7 +86,7 @@ Suggested per phase: planner, reviewer, architect and critic `high`; implementer
 corrector `medium`; quick edits `low`. The dashboard marks the suggestion in every
 effort dropdown and explains each level.
 
-Set it per provider (`providers.<id>.effort`, or **Default models** in the dashboard),
+Set it per provider (`providers.<id>.effort`, or **Settings → Models** in the dashboard),
 per phase (`workflows.<kind>.efforts`, e.g. `"feature": { "efforts": { "reviewer":
 "high" } }`, or **Phase defaults**), per task (the task dialog's advanced settings),
 per quick edit request, or per run (`--effort high`, `--effort reviewer=xhigh`).
@@ -205,16 +205,18 @@ and attempt history come from the harness store, including runs started by
 the CLI. Benchmarks compares saved results under `$HARNESS_HOME/benchmarks`
 (default `~/.orch.id/benchmarks`).
 
-The theme selector offers System, Light, and Dark and saves your choice in
+**Settings → Commands** lets Claude Code run commands such as `npm test` or
+`npm run <script>` while it edits, so it can check its own work. Nothing is allowed
+until you tick it; see `docs/providers.md`.
+**Settings → Appearance** offers System, Light, and Dark and saves your choice in
 the browser. Usage and task details show estimated context tokens left per
 agent, based on the latest reported turn. Tool calls can inflate the turn
 total by processing the same input again. This metric describes context
 headroom. For an agent without a reported context window, set its model's
 window in `context.compaction.contextWindows` in harness config.
 
-In **Usage & performance → Provider commands**, click **/status** to check a
-provider’s CLI and sign-in, or **/usage** to read its account limits and reset
-times. Codex uses its local App Server. Claude Code runs its built-in usage
+In **Settings → Agents**, click **Check sign-in** to check a provider’s CLI and
+sign-in, or **Usage limits** to read its account limits and reset times. Codex uses its local App Server. Claude Code runs its built-in usage
 screen in a temporary terminal, which requires Python 3 on macOS or Linux.
 
 The dashboard is a single-user local service bound to `127.0.0.1`. Its API

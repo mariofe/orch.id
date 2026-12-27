@@ -10,15 +10,14 @@ type Command = 'status' | 'usage';
 export function ProviderCommands({ providers }: { providers: readonly Provider[] }) {
   const response = useResource<Provider[]>('/providers');
   return (
-    <section className="card content-card">
-      <h2>Provider commands</h2>
+    <>
       {response?.error && <Notice>{response.error}</Notice>}
       <ul className="plain-list provider-status-list">
         {(response?.data ?? providers).map((provider) => (
           <ProviderRow key={provider.id} provider={provider} />
         ))}
       </ul>
-    </section>
+    </>
   );
 }
 
@@ -76,8 +75,11 @@ function ProviderRow({ provider }: { provider: Provider }) {
               void run(command);
             }}
           >
-            <code>/{command}</code>
-            {pending === command && <span>Loading…</span>}
+            {pending === command
+              ? 'Checking…'
+              : command === 'status'
+                ? 'Check sign-in'
+                : 'Usage limits'}
           </button>
         ))}
       </div>

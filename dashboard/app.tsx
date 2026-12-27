@@ -9,22 +9,23 @@ import type {
   WorkflowKind,
 } from '../src/dashboard/types.js';
 import { BenchmarksPage, UsagePage } from './insights.js';
-import { ModelPills, ModelWarning } from './models.js';
+import { ModelWarning } from './models.js';
 import { AddProject, MemoryPage, ProjectsPage } from './project-pages.js';
 import { QuickEditPage } from './quick-edit.js';
 import { DetailPage } from './task-detail.js';
-import { ThemeControl } from './theme.js';
+import { SettingsPage } from './settings.js';
 import { NewTask, TasksPage } from './tasks.js';
-import { Icon, Notice, type IconName, useResource } from './ui.js';
+import { Notice, useResource } from './ui.js';
 
 const NAVIGATION = [
-  { id: 'tasks', label: 'Tasks', icon: 'tasks' },
-  { id: 'edit', label: 'Quick edit', icon: 'terminal' },
-  { id: 'projects', label: 'Projects', icon: 'folder' },
-  { id: 'memory', label: 'Project memory', icon: 'memory' },
-  { id: 'benchmarks', label: 'Benchmarks', icon: 'bench' },
-  { id: 'usage', label: 'Usage & performance', icon: 'usage' },
-] as const satisfies readonly { id: string; label: string; icon: IconName }[];
+  { id: 'tasks', label: 'Tasks' },
+  { id: 'edit', label: 'Quick edit' },
+  { id: 'projects', label: 'Projects' },
+  { id: 'memory', label: 'Memory' },
+  { id: 'usage', label: 'Usage' },
+  { id: 'benchmarks', label: 'Benchmarks' },
+  { id: 'settings', label: 'Settings' },
+] as const satisfies readonly { id: string; label: string }[];
 type Page = (typeof NAVIGATION)[number]['id'];
 interface Route {
   page: Page;
@@ -160,7 +161,6 @@ export function App() {
     refresh();
     changePage('tasks', row.taskId);
   }
-  const pageName = NAVIGATION.find(({ id }) => id === route.page)?.label;
   const pending = data?.tasks.filter(({ status }) => status === 'awaiting-approval').length ?? 0;
   return (
     <div className={`shell${menu ? ' menu-open' : ''}`}>
@@ -174,123 +174,68 @@ export function App() {
       >
         Skip to content
       </a>
-      <aside className="sidebar" aria-label="Workspace navigation">
-        <a className="brand" href="#/tasks">
-          <img className="brand-mark" src="/favicon.svg" width={42} height={42} alt="" />
-          <span>
-            <strong>
-              orch<span>.id</span>
-            </strong>
-            <small>Agent orchestration</small>
-          </span>
+      <header className="topbar">
+        <a className="brand" href="#/tasks" aria-label="orch.id, tasks">
+          orch<span>.id</span>
         </a>
-        <div className="scope-control">
-          <label htmlFor="project-scope">Project scope</label>
-          <div className="scope-field">
-            <Icon name="folder" size={16} />
-            <select
-              id="project-scope"
-              value={scope}
-              onChange={(event) => {
-                setScope(event.target.value);
-                if (route.taskId) changePage('tasks');
-              }}
-            >
-              <option value="">All projects</option>
-              {projects.map((project) => (
-                <option key={project.id} value={project.id}>
-                  {project.name}
-                </option>
-              ))}
-            </select>
-            <Icon name="down" size={13} />
-          </div>
-        </div>
-        <nav className="navigation" aria-label="Main navigation">
+        <button
+          type="button"
+          className="text-button mobile-menu"
+          aria-expanded={menu}
+          aria-controls="main-navigation"
+          onClick={() => {
+            setMenu((value) => !value);
+          }}
+        >
+          {menu ? 'Close' : 'Menu'}
+        </button>
+        <nav id="main-navigation" className="navigation" aria-label="Main navigation">
           {NAVIGATION.map((item) => (
             <a
               key={item.id}
               href={`#/${item.id}`}
               aria-current={route.page === item.id ? 'page' : undefined}
             >
-              <Icon name={item.icon} size={18} />
-              <span>{item.label}</span>
+              {item.label}
               {item.id === 'tasks' && pending > 0 && (
                 <small aria-label={`${pending} approvals pending`}>{pending}</small>
               )}
             </a>
           ))}
         </nav>
-        <div className="sidebar-bottom">
-          <button
-            type="button"
-            className="sidebar-add"
-            onClick={() => {
-              setAdd(true);
+        <div className="topbar-tools">
+          <select
+            className="scope-select"
+            aria-label="Project scope"
+            value={scope}
+            onChange={(event) => {
+              setScope(event.target.value);
+              if (route.taskId) changePage('tasks');
             }}
           >
-            <Icon name="plus" size={16} /> Add project
-          </button>
-          <div className="local-badge">
-            <span>
-              <Icon name="terminal" size={16} />
-            </span>
-            <div>
-              <strong>Local instance</strong>
-              <small>127.0.0.1</small>
-            </div>
-          </div>
+            <option value="">All projects</option>
+            {projects.map((project) => (
+              <option key={project.id} value={project.id}>
+                {project.name}
+              </option>
+            ))}
+          </select>
+          {selectedProject && <CheckoutBranch projectId={selectedProject.id} revision={revision} />}
+          <span
+            className={`live${connected ? ' on' : ''}`}
+            role="status"
+            title={connected ? 'Live: updates arrive as they happen' : 'Reconnecting…'}
+          >
+            <span className="sr-only">{connected ? 'Live' : 'Reconnecting'}</span>
+          </span>
         </div>
-      </aside>
+      </header>
       <div className="main-shell">
-        <header className="topbar">
-          <button
-            type="button"
-            className="icon-button mobile-menu"
-            aria-label="Toggle navigation"
-            aria-expanded={menu}
-            onClick={() => {
-              setMenu((value) => !value);
-            }}
-          >
-            <Icon name="panel" size={20} />
-          </button>
-          <div className="breadcrumbs">
-            <Icon name="folder" size={17} />
-            <span>{selectedProject?.name ?? 'Workspace'}</span>
-            {selectedProject && (
-              <CheckoutBranch projectId={selectedProject.id} revision={revision} />
-            )}
-            <Icon name="chevron" size={13} />
-            <strong>{pageName}</strong>
-            {route.taskId && (
-              <>
-                <Icon name="chevron" size={13} />
-                <span>Run details</span>
-              </>
-            )}
-          </div>
-          <div className="topbar-tools">
-            <ModelPills settings={models} roles={data?.roles} onChanged={refresh} />
-            <ThemeControl />
-            <div
-              className="connection"
-              title={
-                connected
-                  ? 'Connected to the server event stream'
-                  : 'Reconnecting to the server event stream'
-              }
-            >
-              <span className={connected ? 'connected' : ''} />
-              <span>{connected ? 'Live connection' : 'Connecting'}</span>
-            </div>
-          </div>
-        </header>
         <main id="main-content" tabIndex={-1} className="main-content">
           {overview?.error && overview.error !== 'Project not found' && (
             <Notice>{overview.error}</Notice>
           )}
-          <ModelWarning settings={models} onChanged={refresh} />
+          {route.page !== 'settings' && <ModelWarning settings={models} />}
           {route.page === 'tasks' &&
             (route.taskId ? (
               <DetailPage
@@ -363,6 +308,9 @@ export function App() {
           )}
           {route.page === 'benchmarks' && <BenchmarksPage />}
           {route.page === 'usage' && <UsagePage overview={data} />}
+          {route.page === 'settings' && (
+            <SettingsPage overview={data} models={models} onChanged={refresh} />
+          )}
         </main>
       </div>
       {add && (

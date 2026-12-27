@@ -179,6 +179,14 @@ export interface ModelSettings {
       defaultEffort?: string;
     }[];
   }[];
+  /**
+   * Shell commands write-mode Claude Code may run (Claude Code permission rules), and
+   * ready-made sets of them. Codex runs commands inside its sandbox without these.
+   */
+  commands: {
+    rules: string[];
+    presets: { id: string; label: string; hint: string; rules: string[] }[];
+  };
   effortGuide: EffortGuide;
   /** Models set for a role (`workflows.defaults` or one workflow). */
   roleModels: { scope: string; role: string; model: string }[];

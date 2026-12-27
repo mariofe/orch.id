@@ -1,7 +1,5 @@
 import { useState } from 'react';
 
-import { Icon } from './ui.js';
-
 type Theme = 'system' | 'light' | 'dark';
 const KEY = 'orch.id:theme';
 
@@ -23,29 +21,35 @@ export function applyTheme(theme: Theme): void {
   document.documentElement.dataset['theme'] = theme;
 }
 
+const CHOICES = [
+  { value: 'system', label: 'System' },
+  { value: 'light', label: 'Light' },
+  { value: 'dark', label: 'Dark' },
+] as const satisfies readonly { value: Theme; label: string }[];
+
 export function ThemeControl() {
   const [theme, setTheme] = useState(loadTheme);
   return (
-    <label className="theme-control">
-      <Icon name={theme === 'light' ? 'sun' : theme === 'dark' ? 'moon' : 'monitor'} size={15} />
-      <select
-        aria-label="Color theme"
-        value={theme}
-        onChange={(event) => {
-          const value = event.target.value as Theme;
-          setTheme(value);
-          applyTheme(value);
-          try {
-            window.localStorage.setItem(KEY, value);
-          } catch {
-            // The current selection still applies to this page.
-          }
-        }}
-      >
-        <option value="system">System</option>
-        <option value="light">Light</option>
-        <option value="dark">Dark</option>
-      </select>
-    </label>
+    <div className="segmented" role="radiogroup" aria-label="Color theme">
+      {CHOICES.map((choice) => (
+        <button
+          key={choice.value}
+          type="button"
+          role="radio"
+          aria-checked={theme === choice.value}
+          onClick={() => {
+            setTheme(choice.value);
+            applyTheme(choice.value);
+            try {
+              window.localStorage.setItem(KEY, choice.value);
+            } catch {
+              // The current selection still applies to this page.
+            }
+          }}
+        >
+          {choice.label}
+        </button>
+      ))}
+    </div>
   );
 }

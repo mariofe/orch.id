@@ -70,6 +70,8 @@ export interface Container {
   setProviderModel(providerId: ConfiguredProviderId, model: string | null): void;
   /** Sets a provider's default reasoning effort for runs started from now on. */
   setProviderEffort(providerId: ConfiguredProviderId, effort: ReasoningEffort | null): void;
+  /** Sets the commands write-mode Claude Code may run (`providers.claude-code.allowedTools`). */
+  setClaudeAllowedTools(rules: readonly string[]): void;
   /** Models a person can pick for a built-in provider (may be empty). Reads only. */
   modelOptions(providerId: ConfiguredProviderId): Promise<readonly ModelOption[]>;
   /** Data directory outside repositories (global config, state, worktrees, logs). */
@@ -295,6 +297,12 @@ export function createContainer(
       provider.defaultEffort = effort ?? undefined;
   };
 
+  const setClaudeAllowedTools = (rules: readonly string[]): void => {
+    config.providers['claude-code'].allowedTools = [...rules];
+    const provider = agents.find('claude-code');
+    if (provider instanceof ClaudeCodeProvider) provider.allowedTools = [...rules];
+  };
+
   const modelOptions = async (providerId: ConfiguredProviderId): Promise<readonly ModelOption[]> =>
     providerId === 'claude-code'
       ? CLAUDE_MODEL_OPTIONS
@@ -306,6 +314,7 @@ export function createContainer(
     config,
     setProviderModel,
     setProviderEffort,
+    setClaudeAllowedTools,
     modelOptions,
     home,
     taskService,

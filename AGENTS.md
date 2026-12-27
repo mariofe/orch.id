@@ -357,6 +357,10 @@ turn. Effort hints and per-phase suggestions come from `config/efforts.ts`
 (`EFFORT_GUIDE`, `RECOMMENDED_EFFORTS`), sent with the overview and model settings:
 they are shown next to the choice and never applied on their own. Saved efforts are
 checked against the provider's `reasoningEfforts` before they are written.
+Configuration (models, phase defaults, the effort guide, agent sign-in, theme) lives on
+the Settings page (`dashboard/settings.tsx`); other pages show at most a one-line
+pointer to it. Keep pages sparse: no stat-card rows or side panels, sections divided
+by space and hairlines, one accent colour from the tokens in `style.css`.
 `npm run dashboard` starts the local server.
 
 ### 7. Output conventions
