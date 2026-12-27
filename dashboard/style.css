@@ -544,24 +544,25 @@ td small,
   padding: 9px 17px 15px;
   margin: 0;
   display: flex;
-  gap: 9px;
-  overflow: auto;
+  flex-wrap: wrap;
+  gap: 10px 12px;
 }
 .stage {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  padding: 6px 11px;
+  border: 1px solid var(--control-line);
+  border-radius: 6px;
+  background: var(--surface);
   white-space: nowrap;
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 625;
-  color: var(--muted);
+  color: var(--ink);
 }
-.stage:not(:last-child)::after {
-  content: '';
-  width: 15px;
-  height: 1px;
-  margin-left: 3px;
-  background: var(--line);
+.stage-active {
+  border-color: var(--accent-line);
+  background: var(--accent-subtle);
 }
 .stage-dot {
   width: 22px;
@@ -627,7 +628,7 @@ td small,
 }
 .detail-tabs {
   display: flex;
-  gap: 5px;
+  gap: 10px;
   overflow: auto;
   padding: 0 0 9px;
   margin-bottom: 13px;
