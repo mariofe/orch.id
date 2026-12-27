@@ -163,7 +163,7 @@ describe('dashboard task and project integration', () => {
   });
 
   it.each([false, true])(
-    'runs a feature through approval and resume (project checkout: %s)',
+    'runs a feature through approval and resume in the project checkout (legacy setting: %s)',
     async (projectCheckout) => {
       const repo = await makeProject(createRepo);
       const agent = agents({});
@@ -208,15 +208,13 @@ describe('dashboard task and project integration', () => {
         );
         const { diff } = await dashboard.diff(row.taskId);
         expect(diff).toContain('src/greet.mjs');
-        if (projectCheckout) {
-          expect(await repo.sh(['branch', '--show-current'])).toBe(
-            `feature/update-greeting-${branchHash(row.taskId)}`,
-          );
-          expect((await dashboard.detail(row.taskId)).task?.workspace?.path).toBe(repo.root);
-          await expect(
-            repo.manager().withProjectCheckout(repo.root, () => Promise.resolve()),
-          ).rejects.toThrow('Another orch.id operation');
-        }
+        expect(await repo.sh(['branch', '--show-current'])).toBe(
+          `feature/update-greeting-${branchHash(row.taskId)}`,
+        );
+        expect((await dashboard.detail(row.taskId)).task?.workspace?.path).toBe(repo.root);
+        await expect(
+          repo.manager().withProjectCheckout(repo.root, () => Promise.resolve()),
+        ).rejects.toThrow('Another orch.id operation');
         dashboard.decide(row.taskId, final?.id ?? '', 'defer');
         await vi.waitFor(
           async () => {
@@ -268,12 +266,10 @@ describe('dashboard task and project integration', () => {
         const cliStatus = await localCli.run(['status', '--json']);
         expect(cliStatus.out).toContain(row.taskId);
         expect(await repo.sh(['status', '--porcelain'])).toBe('');
-        if (projectCheckout) {
-          expect(await repo.sh(['branch', '--show-current'])).toBe(
-            `feature/update-greeting-${branchHash(row.taskId)}`,
-          );
-          expect((await repo.sh(['log', '-1', '--format=%B'])).trimEnd()).toBe('Update greeting');
-        }
+        expect(await repo.sh(['branch', '--show-current'])).toBe(
+          `feature/update-greeting-${branchHash(row.taskId)}`,
+        );
+        expect((await repo.sh(['log', '-1', '--format=%B'])).trimEnd()).toBe('Update greeting');
       } finally {
         unsubscribe();
         await dashboard.stop();

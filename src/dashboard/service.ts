@@ -865,7 +865,6 @@ export class DashboardService {
       if (decision.workflow === 'architect') return this.container.taskService.architect(options);
       return this.container.taskService.start(decision.workflow, {
         ...options,
-        ...(input.projectCheckout !== undefined && { projectCheckout: input.projectCheckout }),
         ...(input.stayOnBranch && { stayOnBranch: true }),
       });
     });
@@ -909,16 +908,12 @@ export class DashboardService {
       if (checkout.branch !== workspace.branch)
         throw new DashboardError(409, `Switch to ${workspace.branch} to retry this task.`);
     }
-    const projectCheckout =
-      task.workspace !== null && task.workspace.path === task.workspace.repositoryRoot;
     return this.start({
       projectId: project.id,
       ...(task.requirements.title !== null && { title: task.requirements.title }),
       requirements: task.requirements.text,
       workflow: task.options.workflow,
       base: workspace?.existingBranch ? 'HEAD' : (task.baseCommit ?? task.options.base),
-      // A retry works where the original did.
-      ...(task.workspace !== null && { projectCheckout }),
       ...(workspace?.existingBranch && { stayOnBranch: true }),
       settings: {
         agents: task.options.agents,

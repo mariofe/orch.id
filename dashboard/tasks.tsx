@@ -287,7 +287,6 @@ export function NewTask({
       workflow: kind,
       ...(title && { title }),
       ...(base && { base }),
-      ...(writes && checkout === 'worktree' && { projectCheckout: false }),
       ...(writes && checkout === 'current' && { stayOnBranch: true }),
       settings: {
         agents: keep(agents),
@@ -388,7 +387,6 @@ export function NewTask({
             >
               <option value="default">New task branch (default)</option>
               <option value="current">Stay on current branch</option>
-              <option value="worktree">New branch in a separate worktree</option>
             </select>
             {checkout === 'current' && (
               <small>The checkout must be clean. Changes stay uncommitted for you to review.</small>

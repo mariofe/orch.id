@@ -82,16 +82,7 @@ export const HarnessConfigSchema = z.strictObject({
         .optional(),
       /** Path or name of the git executable. */
       gitExecutable: z.string().min(1).default('git'),
-      /**
-       * Where code-changing tasks work by default:
-       * - `project-checkout`: a new task branch, created and checked out in
-       *   your own checkout, left checked out at the end (your IDE shows it,
-       *   and `git checkout` of the branch just works). Needs a clean checkout
-       *   and no other task in it; otherwise the task uses a worktree and
-       *   says so.
-       * - `worktree`: a separate Git worktree per task; your checkout is
-       *   never touched.
-       */
+      /** Accepted for compatibility with existing configuration files. */
       mode: z.enum(['project-checkout', 'worktree']).default('project-checkout'),
     })
     .prefault({}),

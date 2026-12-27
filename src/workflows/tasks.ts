@@ -114,12 +114,6 @@ export interface StartTaskOptions extends TaskRunHooks {
   readonly requirements: string;
   readonly title?: string;
   readonly taskId?: string;
-  /**
-   * true: work in the project checkout (fails if it isn't clean). false: a
-   * separate worktree. Unset: `workspaces.mode`, falling back to a worktree
-   * (with a warning) when the checkout can't be used.
-   */
-  readonly projectCheckout?: boolean;
   readonly stayOnBranch?: boolean;
   readonly settings: ResolvedWorkflowSettings;
   /** `TaskRouter.route(...).stored`: stored with the task; sets its budget and fallbacks. */
@@ -209,7 +203,7 @@ export class TaskService {
     const requestedBase = options.base ?? 'HEAD';
     const currentBranch = options.stayOnBranch ? checkout.branch : undefined;
     if (options.stayOnBranch) {
-      if (options.projectCheckout === false || requestedBase !== 'HEAD')
+      if (requestedBase !== 'HEAD')
         throw new HarnessError(
           'INVALID_SETTINGS',
           'Staying on the current branch uses the project checkout and HEAD.',
@@ -225,16 +219,18 @@ export class TaskService {
           'Check out a branch with a clean working tree and finish any Git operation first.',
         );
     }
-    const { projectCheckout, notes } = await this.#workspaceMode(
-      root,
-      options.stayOnBranch ? true : options.projectCheckout,
-    );
+    if (!options.stayOnBranch) {
+      const problem = await this.deps.workspaces.projectCheckoutProblem(root);
+      if (problem !== null)
+        throw new HarnessError(
+          'INVALID_SETTINGS',
+          `Cannot start in the project checkout: ${problem}.`,
+        );
+    }
     const base =
       options.stayOnBranch && checkout.headCommit
         ? checkout.headCommit
-        : projectCheckout
-          ? await this.deps.workspaces.resolveBase(root, requestedBase)
-          : requestedBase;
+        : await this.deps.workspaces.resolveBase(root, requestedBase);
     const validationPlan = await this.prepareValidation({
       repository: root,
       base,
@@ -247,9 +243,8 @@ export class TaskService {
       repository: root,
       base,
       requirements: options.requirements,
-      ...(projectCheckout && { projectCheckout: true }),
+      projectCheckout: true,
       ...(currentBranch !== undefined && { currentBranch }),
-      ...(notes.length > 0 && { workspaceNotes: notes }),
       ...(options.title !== undefined && { title: options.title }),
       ...(validationPlan && { validationPlan }),
       validationSelection: { only: s.validation.only, failFast: s.validation.failFast },
@@ -262,24 +257,6 @@ export class TaskService {
       workflowOptions: { timeouts: s.timeouts },
       ...this.#hooks(options),
     });
-  }
-
-  /** Explicit choice wins; otherwise the configured mode, if the checkout can take a task. */
-  async #workspaceMode(
-    root: string,
-    requested: boolean | undefined,
-  ): Promise<{ projectCheckout: boolean; notes: string[] }> {
-    if (requested !== undefined) return { projectCheckout: requested, notes: [] };
-    if (this.deps.config.workspaces.mode !== 'project-checkout')
-      return { projectCheckout: false, notes: [] };
-    const problem = await this.deps.workspaces.projectCheckoutProblem(root);
-    if (problem === null) return { projectCheckout: true, notes: [] };
-    return {
-      projectCheckout: false,
-      notes: [
-        `Working in a separate worktree instead of your checkout: ${problem}. Its branch stays checked out there; to check it out in your repository, remove the worktree first (git worktree remove <path>).`,
-      ],
-    };
   }
 
   async review(options: ReviewTaskOptions): Promise<WorkflowRunResult<ReviewResult>> {

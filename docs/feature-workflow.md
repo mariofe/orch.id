@@ -82,7 +82,7 @@ import { createContainer, loadConfig, prepareFeatureValidation, runFeatureWorkfl
 
 const container = createContainer(await loadConfig());
 const repository = '/path/to/repo';
-const base = 'main'; // explicit base; your uncommitted changes are not included
+const base = 'main'; // start from this ref in a clean checkout
 
 // 1. Authorize the repository's validation commands (read from `base`).
 const validationPlan = await prepareFeatureValidation({
@@ -107,6 +107,7 @@ const result = await runFeatureWorkflow(
   {
     repository,
     base,
+    projectCheckout: true,
     title: 'Add --json flag to export',
     requirements: 'The export command accepts --json and prints the result as JSON. Add tests.',
     validationPlan,
@@ -125,7 +126,7 @@ if (result.status === 'succeeded') {
   // Merge yourself, or: container.workspaces.merge(result.output.taskId, { into: 'main', approve })
 } else {
   console.log(result.status, result.state.error);
-  // Failed and canceled worktrees are preserved: result.state.workspace?.path
+  // The task workspace is preserved: result.state.workspace?.path
 }
 ```
 

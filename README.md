@@ -114,14 +114,10 @@ type comes from the task's category (`feature`, `bugfix`, `test`, `chore`), the 
 from your request, and the hash from the task id. The task commits its work there, with a
 message describing the change (title, plan summary, what the agent changed, files).
 
-By default the branch is created and **checked out in your repository**, and stays
-checked out when the task ends: your IDE shows it, and you can switch away and back
-with plain `git switch`. This needs a clean checkout. When yours has uncommitted
-changes, a Git operation in progress, or another task's branch checked out, the task
-uses a separate worktree instead and says so (its branch stays checked out there).
-Pass `--worktree` (or tick the option in the dashboard) to always leave your checkout
-alone, or set `"workspaces": { "mode": "worktree" }`. Inspect with `harness diff` and
-merge with Git yourself.
+The task branch is created and **checked out in your repository**. It stays there
+when the task ends. Start from a clean checkout with no Git operation in progress.
+Use **Stay on current branch** in the dashboard to edit a branch you already
+checked out and review the changes before committing.
 
 ## Local web dashboard
 
@@ -361,7 +357,7 @@ Within a layer, `workflows.defaults` applies to every workflow, and
     "feature": { "models": { "reviewer": "opus" }, "validation": { "failFast": true } },
     "architect": { "maxRevisions": 2 }
   },
-  "workspaces": { "mode": "project-checkout", "root": "/Users/me/harness-worktrees" },
+  "workspaces": { "root": "/Users/me/harness-worktrees" },
   "context": { "maxTokens": 24000, "compaction": { "contextWindows": { "codex": 272000 } } }
 }
 ```
