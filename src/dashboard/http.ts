@@ -247,6 +247,10 @@ async function api(
     await service.revealConfig();
     return ok({ revealed: true });
   }
+  if (resource === 'models' && id === 'phases' && action === 'agents' && method === 'PUT') {
+    const { agent } = z.strictObject({ agent: z.string().max(100) }).parse(await body(request));
+    return ok(await service.setAllPhaseAgents(agent));
+  }
   if (resource === 'models' && id === 'phases' && action === undefined && method === 'PUT') {
     const input = z
       .strictObject({

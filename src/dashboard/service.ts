@@ -47,6 +47,7 @@ import {
   writeProviderEffort,
   writeProviderModel,
   writeRoleDefaults,
+  writeAllPhaseAgents,
   writeClaudeAllowedTools,
 } from './model-config.js';
 import type { WorkflowEvent } from '../orchestration/events.js';
@@ -511,6 +512,36 @@ export class DashboardService {
           Object.keys(values).length === 0 ? otherSettings : { ...settings, [field]: values };
       }
       this.container.config.workflows[scope] = settings;
+    } catch (error) {
+      if (error instanceof ModelConfigError) throw new DashboardError(error.status, error.message);
+      throw error;
+    }
+    return this.modelSettings();
+  }
+
+  async setAllPhaseAgents(agent: string): Promise<ModelSettings> {
+    if (
+      !Object.hasOwn(this.container.config.providers, agent) ||
+      !this.container.agents.find(agent)
+    )
+      throw new DashboardError(400, `Unknown agent "${agent}"`);
+    const loadOptions = {
+      home: this.container.home,
+      ...(this.#configPath !== undefined && { configPath: this.#configPath }),
+    };
+    try {
+      const { config } = await loadConfigWithSources(loadOptions);
+      await writeAllPhaseAgents(this.#configFile(), agent, config.workflows);
+      const { config: saved } = await loadConfigWithSources(loadOptions);
+      for (const scope of ['defaults', ...WORKFLOW_KINDS] as const) {
+        const {
+          agents: _agents,
+          models: _models,
+          efforts: _efforts,
+          ...otherSettings
+        } = this.container.config.workflows[scope] ?? {};
+        this.container.config.workflows[scope] = { ...otherSettings, ...saved.workflows[scope] };
+      }
     } catch (error) {
       if (error instanceof ModelConfigError) throw new DashboardError(error.status, error.message);
       throw error;

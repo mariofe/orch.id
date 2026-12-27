@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { parseConfig } from '../../src/config/config.js';
+import { WORKFLOW_KINDS, WORKFLOW_ROLES } from '../../src/config/settings.js';
 import { createContainer } from '../../src/container.js';
 import { revealCommand } from '../../src/dashboard/model-config.js';
 import { DashboardService } from '../../src/dashboard/service.js';
@@ -70,6 +71,48 @@ describe('dashboard model settings', () => {
     expect((await route()).roles.find(({ role }) => role === 'implementer')?.preferred).toBe(
       'codex',
     );
+  });
+
+  it('switches every phase at once, including existing workflow-specific agent choices', async () => {
+    const harnessHome = home();
+    const file = path.join(harnessHome, 'config.json');
+    const config = {
+      providers: { codex: { model: 'gpt-test' } },
+      workflows: {
+        feature: {
+          agents: { implementer: 'claude-code' },
+          models: { implementer: 'sonnet' },
+          efforts: { implementer: 'high' as const },
+          maxCorrections: 0,
+        },
+      },
+    };
+    await mkdir(harnessHome, { recursive: true });
+    await writeFile(file, JSON.stringify(config));
+    const container = cli(harnessHome, harnessHome, agents({}).providers, { config }).container;
+    const dashboard = new DashboardService(container);
+    const saved = await dashboard.setAllPhaseAgents('codex');
+
+    expect(saved.restartNeeded).toBe(false);
+    expect(await readJson(file)).toEqual({
+      providers: config.providers,
+      workflows: {
+        defaults: { agents: Object.fromEntries(WORKFLOW_ROLES.map((role) => [role, 'codex'])) },
+        feature: { agents: { implementer: 'codex' }, maxCorrections: 0 },
+      },
+    });
+    for (const kind of WORKFLOW_KINDS) {
+      const routing = await container.router.route({
+        text: 'Update the project',
+        repository: harnessHome,
+        workflows: [kind],
+        checkAvailability: false,
+        classify: false,
+      });
+      expect(routing.roles.length).toBeGreaterThan(0);
+      expect(routing.roles.every(({ preferred }) => preferred === 'codex')).toBe(true);
+    }
+    await expect(dashboard.setAllPhaseAgents('unknown')).rejects.toThrow('Unknown agent');
   });
 
   it('warns when there is no config file, so every agent runs on its CLI default', async () => {

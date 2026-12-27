@@ -1,8 +1,15 @@
 import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { HarnessConfigSchema } from '../config/config.js';
-import { ModelNameSchema, type WorkflowKind, type WorkflowRole } from '../config/settings.js';
+import { HarnessConfigSchema, type HarnessConfig } from '../config/config.js';
+import {
+  ModelNameSchema,
+  ROLES_OF,
+  WORKFLOW_KINDS,
+  WORKFLOW_ROLES,
+  type WorkflowKind,
+  type WorkflowRole,
+} from '../config/settings.js';
 import {
   REASONING_EFFORTS,
   ReasoningEffortSchema,
@@ -128,6 +135,39 @@ export async function writeRoleDefaults(
       );
     }
     return withBlock(raw, 'workflows', withBlock(workflows, scope, settings));
+  });
+}
+
+/** Sets the shared agent and updates existing workflow-specific agent choices in one write. */
+export async function writeAllPhaseAgents(
+  file: string,
+  agent: string,
+  workflows: HarnessConfig['workflows'],
+): Promise<void> {
+  const agentDefaults = Object.fromEntries(WORKFLOW_ROLES.map((role) => [role, agent]));
+  await updateConfig(file, (raw) => {
+    let settings = object(raw['workflows']);
+    for (const scope of ['defaults', ...WORKFLOW_KINDS] as const) {
+      const {
+        agents,
+        models: _models,
+        efforts: _efforts,
+        ...otherSettings
+      } = object(settings[scope]);
+      const phaseAgents =
+        scope === 'defaults'
+          ? agentDefaults
+          : Object.fromEntries(
+              ROLES_OF[scope]
+                .filter(
+                  (role) =>
+                    role in object(agents) || workflows[scope]?.agents?.[role] !== undefined,
+                )
+                .map((role) => [role, agent]),
+            );
+      settings = withBlock(settings, scope, withBlock(otherSettings, 'agents', phaseAgents));
+    }
+    return withBlock(raw, 'workflows', settings);
   });
 }
 

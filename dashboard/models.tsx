@@ -20,12 +20,30 @@ export function PhaseDefaults({
   onSaved: () => void;
 }) {
   const [scope, setScope] = useState<PhaseScope>('defaults');
+  const [bulkSave, setBulkSave] = useState<{
+    before: ModelSettings;
+    after: ModelSettings;
+    revision: number;
+  }>();
+  const phaseSettings = bulkSave?.before === settings ? bulkSave.after : settings;
   const [selected, setSelected] = useState<PhaseRole>('implementer');
   const scopes = Object.keys(roles) as WorkflowKind[];
   const phases = scope === 'defaults' ? [...new Set(Object.values(roles).flat())] : roles[scope];
   const role = phases.includes(selected) ? selected : phases[0];
   return (
     <div className="form">
+      <AllPhaseAgents
+        providers={settings.providers}
+        onSaved={(saved) => {
+          setScope('defaults');
+          setBulkSave((previous) => ({
+            before: settings,
+            after: saved,
+            revision: (previous?.revision ?? 0) + 1,
+          }));
+          onSaved();
+        }}
+      />
       <div className="form-row">
         <label>
           Workflow
@@ -61,14 +79,77 @@ export function PhaseDefaults({
       </div>
       {role && (
         <PhaseDefaultForm
-          key={`${scope}:${role}`}
-          settings={settings}
+          key={`${scope}:${role}:${bulkSave?.revision ?? 0}`}
+          settings={phaseSettings}
           scope={scope}
           role={role}
           onSaved={onSaved}
         />
       )}
     </div>
+  );
+}
+
+function AllPhaseAgents({
+  providers,
+  onSaved,
+}: {
+  providers: ModelSettings['providers'];
+  onSaved: (settings: ModelSettings) => void;
+}) {
+  const [agent, setAgent] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [status, setStatus] = useState('');
+  const [error, setError] = useState<string>();
+
+  async function submit(event: SyntheticEvent) {
+    event.preventDefault();
+    setSaving(true);
+    setError(undefined);
+    setStatus('');
+    try {
+      onSaved(await api<ModelSettings>('/models/phases/agents', 'PUT', { agent }));
+      setStatus(
+        `All workflow phases now default to ${providers.find((provider) => provider.id === agent)?.name ?? agent}.`,
+      );
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form className="form" onSubmit={(event) => void submit(event)}>
+      <label>
+        Change all to
+        <select
+          value={agent}
+          disabled={saving}
+          onChange={(event) => {
+            setAgent(event.target.value);
+          }}
+        >
+          <option value="">Choose an agent</option>
+          {providers.map((provider) => (
+            <option key={provider.id} value={provider.id}>
+              {provider.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <small className="muted">
+        Applies to every workflow phase and clears phase-specific model and effort settings in this
+        file.
+      </small>
+      {error && <Notice>{error}</Notice>}
+      <div className="form-actions">
+        <button type="submit" className="button" disabled={saving || !agent}>
+          {saving ? 'Saving…' : 'Change all agents'}
+        </button>
+        {status && <span role="status">{status}</span>}
+      </div>
+    </form>
   );
 }
 
