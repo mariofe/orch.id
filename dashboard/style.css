@@ -1815,8 +1815,11 @@ button.checkout-branch:hover {
   margin-top: 2px;
 }
 .suggested-prompt {
-  max-height: 360px;
-  overflow: auto;
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  resize: vertical;
+  color: var(--ink);
   padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: 9px;

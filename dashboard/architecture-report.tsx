@@ -9,7 +9,7 @@ export function ArchitectureReport({
   implement,
 }: {
   report: NonNullable<TaskDetail['architecture']>;
-  /** Starts a feature task with the suggested prompt (the person reviews it first). */
+  /** Opens the feature task form with the reviewed prompt. */
   implement?: (prompt: string) => void;
 }) {
   const { proposal, critique, accepted, outcome } = report;
@@ -110,7 +110,11 @@ export function ArchitectureReport({
         )}
       </details>
       {outcome && (
-        <ImplementationHandoff prompt={outcome.implementationPrompt} implement={implement} />
+        <ImplementationHandoff
+          key={outcome.implementationPrompt}
+          prompt={outcome.implementationPrompt}
+          implement={implement}
+        />
       )}
     </article>
   );
@@ -180,19 +184,29 @@ function ImplementationHandoff({
   prompt: string;
   implement: ((prompt: string) => void) | undefined;
 }) {
+  const [draft, setDraft] = useState(prompt);
   const [copied, setCopied] = useState(false);
   return (
     <section className="final-solution" aria-label="Implementation">
       <details className="record">
-        <summary>Preview implementation prompt</summary>
-        <pre className="suggested-prompt">{prompt}</pre>
+        <summary>Edit implementation prompt</summary>
+        <textarea
+          className="suggested-prompt"
+          aria-label="Implementation prompt"
+          rows={12}
+          value={draft}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            setCopied(false);
+          }}
+        />
       </details>
       <div className="final-actions">
         <button
           type="button"
           className="button"
           onClick={() => {
-            void navigator.clipboard.writeText(prompt).then(
+            void navigator.clipboard.writeText(draft).then(
               () => {
                 setCopied(true);
                 setTimeout(() => {
@@ -211,11 +225,12 @@ function ImplementationHandoff({
           <button
             type="button"
             className="button primary"
+            disabled={!draft.trim()}
             onClick={() => {
-              implement(prompt);
+              implement(draft);
             }}
           >
-            <Icon name="play" size={14} /> Start feature task
+            Review feature task <Icon name="chevron" size={14} />
           </button>
         )}
       </div>

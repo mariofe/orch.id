@@ -256,6 +256,7 @@ export function NewTask({
   const [requirements, setRequirements] = useState(initialRequirements ?? '');
   const [checkout, setCheckout] = useState('default');
   const [kind, setKind] = useState<TaskRequest['workflow']>(preset ?? 'auto');
+  const hasPrefill = initialRequirements !== undefined;
   const writes = kind !== 'architect' && kind !== 'review';
   const [agents, setAgents] = useState<Record<string, string>>({});
   const [models, setModels] = useState<Record<string, string>>({});
@@ -305,7 +306,7 @@ export function NewTask({
     }
   }
   return (
-    <Dialog title="New task" onClose={onClose} wide>
+    <Dialog title={hasPrefill ? 'Review feature task' : 'New task'} onClose={onClose} wide>
       <form
         className="form"
         onSubmit={(event) => {
@@ -352,7 +353,7 @@ export function NewTask({
           <input name="title" maxLength={120} placeholder="Summarize the task" />
         </label>
         <label>
-          Requirements
+          {hasPrefill ? 'Implementation prompt' : 'Requirements'}
           <span className="skill-complete">
             <textarea
               ref={requirementsInput}
@@ -363,7 +364,7 @@ export function NewTask({
               value={requirements}
               {...complete.bind}
               onKeyDown={complete.onKeyDown}
-              rows={5}
+              rows={hasPrefill ? 10 : 5}
               placeholder="Describe the change or question. Include what a successful result should do. Type / or $ to add a skill."
             />
             {complete.menu}
